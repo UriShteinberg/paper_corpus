@@ -1,0 +1,97 @@
+# mi_corpus configuration (v0.5)
+# Put your own settings in local.yaml next to this file (it overrides anything here and is never
+# replaced by updates). At minimum:   contact_email: "you@post.bgu.ac.il"
+
+contact_email: "your.name@post.bgu.ac.il"   # sent to Europe PMC / Unpaywall / NCBI as polite identification
+
+years: [2020, 2026]        # inclusive range (conference volume year for proceedings)
+target_total: 10000        # papers to collect; raise later and re-run `fetch` to grow the corpus
+seed: 13                   # fixes the random sampling order (same seed = same papers)
+min_words: 800             # body text shorter than this is rejected (posters, abstract-only items)
+max_failures_before_drop: 25   # a venue with this many failures and 0 successes is dropped for the run
+
+paths:
+  work_dir: ./work         # state db, raw cache, parsed json, logs (not shared)
+  dataset_dir: ./dataset   # the deliverable (upload this folder to Google Drive)
+  books_dir: ./books       # MEDINFO/MIE whole-volume PDFs (SHTI<volume>.pdf)
+
+keep_raw_cache: true       # keep downloaded XML/PDF under work/cache so re-parsing needs no re-download
+
+grobid:
+  url: http://localhost:8070   # optional; if not running, PDFs are parsed with PyMuPDF instead
+
+brightdata:
+  # Read from environment variables BRIGHTDATA_API_KEY and BRIGHTDATA_ZONE.
+  # Used only when a public page blocks a normal request (e.g. bot protection on the publisher site).
+  max_requests_per_run: 3000
+
+rate_limits:               # minimum seconds between requests to the same host
+  default: 0.5
+  www.ebi.ac.uk: 0.2
+  api.unpaywall.org: 0.2
+  api.elsevier.com: 0.2
+  eutils.ncbi.nlm.nih.gov: 0.34   # NCBI allows 3 requests/second without an API key
+
+# Venues. `query` is Europe PMC search syntax. Year rule:
+#   pub_year   -> publication year (journals)
+#   volume     -> volume number is the symposium year (AMIA)
+#   volume_map -> explicit Studies in Health Technology and Informatics volume -> year
+# `route`: pmc = full text XML from Europe PMC (needs a PMCID); pdf = open PDF via DOI.
+venues:
+  medinfo:
+    name: MEDINFO
+    query: 'JOURNAL:"Stud Health Technol Inform"'
+    year_rule: volume_map
+    volumes: {290: 2021, 310: 2023, 329: 2025}   # biennial; MEDINFO 2019 (vol 264) is before 2020
+    route: pdf
+    min_pages: 2                     # includes 2-page short papers (full papers are ~5 pages)
+    min_words: 300                   # short papers are ~600-900 words
+  mie:
+    name: MIE
+    query: 'JOURNAL:"Stud Health Technol Inform"'
+    year_rule: volume_map
+    volumes: {270: 2020, 281: 2021, 294: 2022, 302: 2023, 316: 2024, 327: 2025, 336: 2026}
+    # 281 (MIE 2021) is unconfirmed: if `status` shows no mie 2021 rows, look up the right volume
+    route: pdf
+    min_pages: 2
+    min_words: 300
+  amia:
+    # Disabled: AMIA proceedings are free to read in PMC but not in the open access subset, so
+    # Europe PMC does not serve the full text, and PMC forbids bulk download from its website.
+    # Re-enable only with a text-mining permission (AMIA or the BGU library).
+    enabled: false
+    name: AMIA Annual Symposium
+    query: 'JOURNAL:"AMIA Annu Symp Proc"'
+    year_rule: volume
+    route: pmc
+  jamia:
+    name: Journal of the American Medical Informatics Association
+    query: 'JOURNAL:"J Am Med Inform Assoc"'
+    year_rule: pub_year
+    route: pmc                       # open access / PMC subset only; no paywalled scraping
+  lancet_dh:
+    name: The Lancet Digital Health
+    query: 'JOURNAL:"Lancet Digit Health"'
+    year_rule: pub_year
+    route: pmc
+    fallback: elsevier   # papers not yet in PMC: Elsevier API (needs ELSEVIER_API_KEY); all are open access
+  npj_dm:
+    name: npj Digital Medicine
+    query: 'JOURNAL:"NPJ Digit Med"'
+    year_rule: pub_year
+    route: pmc
+  jamia_open:
+    name: JAMIA Open
+    query: 'JOURNAL:"JAMIA Open"'
+    year_rule: pub_year
+    route: pmc
+  jmir_mi:
+    name: JMIR Medical Informatics
+    query: 'JOURNAL:"JMIR Med Inform"'
+    year_rule: pub_year
+    route: pmc
+  bmc_midm:
+    name: BMC Medical Informatics and Decision Making
+    query: 'JOURNAL:"BMC Med Inform Decis Mak"'
+    year_rule: pub_year
+    route: pmc
