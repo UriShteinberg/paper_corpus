@@ -292,11 +292,15 @@ META_COLS = ["paper_id", "venue", "venue_name", "year", "doi", "pmid", "pmcid", 
              "parser", "retrieved_at", "n_words", "n_references", "text_path"]
 
 
+def _join(items):
+    return "; ".join(str(x) for x in (items or []) if x)
+
+
 def _md(doc):
     head = [f"# {doc['title']}", "",
             f"*{doc['venue_name']} {doc['year']}*  ",
             f"DOI: {doc.get('doi') or '-'} | PMID: {doc.get('pmid') or '-'} | PMCID: {doc.get('pmcid') or '-'}  ",
-            f"Authors: {'; '.join(doc.get('authors') or [])}", "", doc["full_text"]]
+            f"Authors: {_join(doc.get('authors'))}", "", doc["full_text"]]
     if doc.get("references"):
         head += ["", "## References", ""] + [f"{i}. {r}" for i, r in enumerate(doc["references"], 1)]
     return "\n".join(head) + "\n"
@@ -328,7 +332,7 @@ def export(ctx):
             flat = dict(doc)
             flat["n_references"] = len(doc.get("references") or [])
             for k in ("authors", "subjects", "pub_types", "keywords", "mesh"):
-                flat[k] = "; ".join(doc.get(k) or [])
+                flat[k] = _join(doc.get(k))
             w.writerow(flat)
             counts[(doc["venue"], doc["year"])] += 1
             parsers[doc["parser"]] += 1
