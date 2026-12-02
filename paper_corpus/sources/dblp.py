@@ -102,6 +102,7 @@ def _api_page(http, toc, first):
 
 # ------------------------------------------------------------------------------------- the XML dump
 
+SCANNER_VERSION = 2          # bump when scan_dump changes, so old cached indexes are rebuilt
 _RECORD_START = re.compile(rb'<(inproceedings|proceedings|article|incollection)\s[^>]*key="([^"]+)"')
 _ENTITY = re.compile(r"&([A-Za-z][A-Za-z0-9]*);")
 _KEEP_ENTITIES = {"amp", "lt", "gt", "quot", "apos"}
@@ -158,32 +159,44 @@ def scan_dump(path, prefixes, years, desc="dblp dump"):
     pref = tuple(p.encode() for p in prefixes)
     lo, hi = years[0] - 1, years[1] + 1
     out, buf, end_tag, n = {}, None, None, 0
+
+    def keep(text):
+        nonlocal n
+        try:
+            info = record_to_info(text.decode("utf-8", "replace"))
+        except ET.ParseError as e:
+            log.debug("unreadable dblp record skipped (%s): %s", e, text[:200])
+            return
+        y = info["year"]
+        if y.isdigit() and not lo <= int(y) <= hi:
+            return
+        out.setdefault(info["url"].split("#")[0], []).append(info)
+        n += 1
+
     opener = gzip.open if str(path).endswith(".gz") else open
     with opener(path, "rb") as f, tqdm(desc=desc, unit=" lines", unit_scale=True, miniters=10 ** 6) as bar:
         for i, line in enumerate(f):
             if i % 1_000_000 == 0:
                 bar.update(1_000_000 if i else 0)
-            if buf is None:
-                m = _RECORD_START.search(line)
-                if not m or not m.group(2).startswith(pref):
-                    continue
-                buf, end_tag = [line[m.start():]], b"</" + m.group(1) + b">"
-            else:
-                buf.append(line)
-            if end_tag in buf[-1]:
-                text = b"".join(buf)
-                text = text[:text.index(end_tag) + len(end_tag)]
-                buf = None
-                try:
-                    info = record_to_info(text.decode("utf-8", "replace"))
-                except ET.ParseError as e:
-                    log.debug("unreadable dblp record skipped (%s): %s", e, text[:200])
-                    continue
-                y = info["year"]
-                if y.isdigit() and not lo <= int(y) <= hi:
-                    continue
-                out.setdefault(info["url"].split("#")[0], []).append(info)
-                n += 1
+            # A line can end one record and start the next ("</article><inproceedings key=...>"), so keep
+            # working on the rest of the line until nothing is left.
+            while line:
+                if buf is None:
+                    m = _RECORD_START.search(line)
+                    if not m:
+                        break
+                    if not m.group(2).startswith(pref):
+                        line = line[m.end():]          # another venue's record: skip its start tag only
+                        continue
+                    buf, end_tag, line = [line[m.start():]], b"</" + m.group(1) + b">", b""
+                else:
+                    buf.append(line)
+                    line = b""
+                if end_tag in buf[-1]:
+                    text = b"".join(buf)
+                    cut = text.index(end_tag) + len(end_tag)
+                    buf, line = None, text[cut:]
+                    keep(text[:cut])
     log.info("dblp dump: %d records kept for %s", n, ", ".join(prefixes))
     return out
 
@@ -199,7 +212,8 @@ def dump_index(ctx):
     prefixes = sorted({key_prefix(t) for v in ctx.venues.values() if (v.get("listing") or {}).get("source") == "dblp"
                        for t in _as_list(v["listing"]["toc"])})
     years = list(ctx.years)
-    stamp = {"file": path.name, "size": path.stat().st_size, "prefixes": prefixes, "years": years}
+    stamp = {"file": path.name, "size": path.stat().st_size, "prefixes": prefixes, "years": years,
+             "scanner": SCANNER_VERSION}
     cache = ctx.work / "cache" / "dblp_dump_index.json"
     index = None
     if cache.exists():

@@ -3,6 +3,14 @@
 Each version fixed a real problem met while building the November 2026 corpus. The reasons are kept here because
 they explain most design decisions in the code.
 
+## v2.0.2 (December 2026)
+- **dblp dump reader lost about 40% of the papers.** In dblp.xml one record often ends and the next begins on
+  the same line (`</inproceedings><inproceedings key=...>`); the reader ignored the rest of that line, so a
+  wanted record right after another wanted record was skipped (NeurIPS 2020: 1,057 of about 1,900 papers).
+  The rest of each line is now read too, and cached indexes from the old reader are rebuilt automatically.
+  Found by comparing the counts with the official acceptance numbers.
+- ML4H 2019–2020 (a NeurIPS workshop then) are listed under conf/nips/ in dblp; added to the venue.
+
 ## v2.0.1 (December 2026)
 - **dblp lists come from dblp's XML snapshot** (`dblp_dump` in config_ml.yaml). The first smoke test found that
   dblp.org now answers programs with a browser check (Anubis) instead of data, so every `enumerate` search

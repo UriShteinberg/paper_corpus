@@ -152,6 +152,20 @@ def test_dblp_dump(cfg, tmp_path, monkeypatch):
     assert ctx2.state.count("kdd", eligible=1) == 1
 
 
+def test_dblp_dump_records_sharing_a_line(tmp_path):
+    """The real dblp.xml ends one record and starts the next on the same line; none may be lost."""
+    rec = ('<inproceedings mdate="2024-01-01" key="conf/{v}/P{i}">\n<author>A B</author>\n<title>T {i}.</title>\n'
+           '<year>2024</year>\n<url>db/conf/{v}/{v}2024.html#P{i}</url>\n</inproceedings>')
+    venues = ["nips", "nips", "other", "nips", "other", "other", "nips", "nips"]
+    body = "".join(rec.format(v=v, i=i) for i, v in enumerate(venues))      # all glued: "</x><y ...>"
+    body += '<inproceedings mdate="x" key="conf/nips/One"><title>One line.</title><year>2024</year>' \
+            '<url>db/conf/nips/nips2024.html#One</url></inproceedings>\n'
+    path = tmp_path / "d.xml"
+    path.write_text("<dblp>\n" + body + "\n</dblp>\n")
+    idx = dblp.scan_dump(path, ["conf/nips/"], [2020, 2026])
+    assert len(idx["db/conf/nips/nips2024.html"]) == 6
+
+
 def test_dblp_bot_check_is_explained():
     class R:
         status_code, content = 200, b"<html><title>Making sure you&#39;re not a bot!</title>anubis_challenge"

@@ -153,7 +153,7 @@ venues:
     name: ML4H (Machine Learning for Health)
     listing:
       source: dblp
-      toc: ["db/conf/ml4h/ml4h{year}.bht"]
+      toc: ["db/conf/ml4h/ml4h{year}.bht", "db/conf/nips/ml4h{year}.bht"]   # 2019-2020: a NeurIPS workshop
     pdf_url_rewrites: *pmlr
 
   # --- PDF address read from the official page (one extra request per paper) ---------------------------
