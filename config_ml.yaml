@@ -8,6 +8,10 @@
 # Personal settings: local.yaml gives this config only contact_email, grobid and brightdata (never its paths
 # or venue overrides). To override anything else for this corpus, create local_ml.yaml next to this file.
 #
+# The paper lists come from the dblp XML dump (dblp.org itself now asks for a browser check). Download the newest
+# monthly snapshot once, in a browser, from https://doi.org/10.4230/dblp.xml, and put it in ./dblp/ (docs/ml_venues.md).
+# Remove the dblp_dump line to use the live dblp search API instead.
+#
 # How papers are found and read:
 #   dblp (listing, CC0 metadata) -> the paper's official page -> the PDF (rewritten address, Unpaywall, or the
 #   page's citation_pdf_url) -> first max_pdf_pages pages -> GROBID -> appendix and checklist sections dropped.
@@ -21,6 +25,8 @@ corpus:
     Main track research papers from general ML/AI venues (NeurIPS, ICML, ICLR, AAAI, KDD, ICDM, IJCAI) and
     health-ML bridge venues (UAI, CHIL, ML4H), 2020-2026, mostly 2024-2026. Main text only: appendices,
     checklists and supplementary material are dropped. No surveys, position papers, tutorials or dataset tracks.
+
+dblp_dump: ./dblp/dblp.xml.gz   # the downloaded snapshot; rename it to this, or change this path to its name
 
 years: [2020, 2026]
 target_total: 30000

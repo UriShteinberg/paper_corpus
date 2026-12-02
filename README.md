@@ -247,7 +247,9 @@ A second, separate corpus: run every command with `--config config_ml.yaml`. It 
 
 How a paper is processed:
 1. **dblp** lists every paper of each proceedings volume (table of contents key such as
-   `db/conf/icml/icml{year}.bht`). dblp metadata is CC0; it has no abstracts.
+   `db/conf/icml/icml{year}.bht`). dblp metadata is CC0; it has no abstracts. The lists are read from dblp's
+   monthly XML snapshot (`dblp_dump`, https://doi.org/10.4230/dblp.xml), because dblp.org now puts automated
+   requests behind a browser check; without `dblp_dump` the live search API is used.
 2. **Rules on the dblp record:** title rules (surveys, reviews, position papers, tutorials), `exclude_url_pattern`
    on the paper page address (non-research tracks), `min_pages`.
 3. **Recent first:** `year_weights` orders each venue's queue so about 75% of the papers come from 2024–2026.
@@ -435,6 +437,7 @@ directly.
 - **ML corpus: KDD, ICDM and IJCAI have author copies only** until ACM, IEEE and IJCAI give permission, so they are
   smaller and biased towards papers whose authors posted them on arXiv.
 - **ML corpus: dblp table of contents keys are guessed by pattern.** A venue or year with 0 rows after `enumerate`
-  needs its key added by hand (docs/ml_venues.md, step 5b).
+  needs its key added by hand (docs/ml_venues.md, step 5c).
+- **ML corpus: the dblp snapshot is monthly,** so the newest proceedings appear up to a month late.
 - **ML corpus: the appendix cut relies on GROBID's headings.** An appendix without an "Appendix" heading or a
   letter number stays in; `max_pdf_pages` limits how much.

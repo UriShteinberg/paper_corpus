@@ -29,19 +29,20 @@ def dblp_hit(i, year=2024, venue="NeurIPS", ee=None, **extra):
 
 
 class PagedHttp:
-    """Fake dblp API: serves `hits` in pages of `page`; `fail_at` offset returns None."""
+    """Fake dblp API: serves `hits` in pages of `page`; `fail_at` offset gives no answer."""
 
     def __init__(self, hits, page=1000, fail_at=None, total=None):
         self.hits, self.page, self.fail_at, self.total, self.calls = hits, page, fail_at, total, []
 
-    def get_json(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None):
         f = params["f"]
         self.calls.append((params["q"], f))
         if f == self.fail_at:
             return None
         part = self.hits[f:f + self.page]
-        return {"result": {"hits": {"@total": str(self.total if self.total is not None else len(self.hits)),
+        data = {"result": {"hits": {"@total": str(self.total if self.total is not None else len(self.hits)),
                                     "hit": part}}}
+        return type("R", (), {"status_code": 200, "content": b"{}", "json": lambda self: data})()
 
 
 # ---------------------------------------------------------------------------------------------- dblp
@@ -80,8 +81,89 @@ def test_dblp_search_skips_front_matter_and_dedupes(monkeypatch):
     monkeypatch.setattr(dblp, "search_toc", fake_toc)
     venue = {"name": "NeurIPS", "listing": {"source": "dblp", "toc": ["db/conf/nips/neurips{year}.bht"]}}
     from types import SimpleNamespace
-    metas = list(REGISTRY["dblp"].search(SimpleNamespace(http=None), "neurips", venue, (2024, 2025)))
+    metas = list(REGISTRY["dblp"].search(SimpleNamespace(http=None, cfg={}), "neurips", venue, (2024, 2025)))
     assert len(metas) == 6 and {m["pub_year"] for m in metas} == {2024, 2025}
+
+
+DUMP = """<?xml version="1.0" encoding="ISO-8859-1"?>
+<!DOCTYPE dblp SYSTEM "dblp.dtd">
+<dblp>
+<proceedings mdate="2024-07-01" key="conf/icml/2024">
+<editor>Someone</editor>
+<title>Proceedings of ICML 2024</title>
+<year>2024</year>
+<url>db/conf/icml/icml2024.html</url>
+</proceedings>
+<inproceedings mdate="2024-08-01" key="conf/icml/AbbasG24">
+<author orcid="0000-0001">J&uuml;rgen M&uuml;ller 0002</author>
+<author>Ada Lovelace</author>
+<title>Learning <i>fast</i> things with &alpha;-divergence.</title>
+<pages>1-20</pages>
+<year>2024</year>
+<booktitle>ICML</booktitle>
+<ee type="oa">https://proceedings.mlr.press/v235/abbas24a.html</ee>
+<crossref>conf/icml/2024</crossref>
+<url>db/conf/icml/icml2024.html#AbbasG24</url>
+</inproceedings>
+<inproceedings mdate="2024-08-01" key="conf/icml/Old18"><author>A B</author><title>Too old.</title><year>2018</year><url>db/conf/icml/icml2018.html#Old18</url></inproceedings>
+<inproceedings mdate="2024-08-01" key="conf/kdd/Z25">
+<author>Z Z</author>
+<title>Mining data</title>
+<year>2025</year>
+<ee>https://doi.org/10.1145/3690624.3709001</ee>
+<url>db/conf/kdd/kdd2025-1.html#Z25</url>
+</inproceedings>
+<article mdate="2024-08-01" key="journals/jmlr/X24">
+<author>Not wanted</author><title>Journal paper</title><year>2024</year><url>db/journals/jmlr/jmlr25.html#X24</url>
+</article>
+</dblp>
+"""
+
+
+def test_dblp_dump(cfg, tmp_path, monkeypatch):
+    import gzip
+    dump = tmp_path / "dblp.xml.gz"
+    with gzip.open(dump, "wt", encoding="latin-1") as f:
+        f.write(DUMP)
+    cfg = with_venues(cfg, {
+        "icml": {"name": "ICML", "listing": {"source": "dblp", "toc": ["db/conf/icml/icml{year}.bht"]},
+                 "fulltext": ["open_pdf"], "year_rule": "pub_year"},
+        "kdd": {"name": "KDD", "listing": {"source": "dblp", "toc": ["db/conf/kdd/kdd{year}.bht",
+                                                                   "db/conf/kdd/kdd{year}-1.bht"]},
+                "fulltext": ["open_pdf"], "year_rule": "pub_year"}},
+        dblp_dump=str(dump), rules={"require_abstract": False})
+    monkeypatch.setattr(dblp, "search_toc", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no API")))
+    ctx = Ctx(cfg)
+    m = list(REGISTRY["dblp"].search(ctx, "icml", ctx.venues["icml"], ctx.years))
+    assert len(m) == 1                                                  # proceedings and the 2018 paper skipped
+    assert m[0]["title"] == "Learning fast things with \u03b1-divergence"
+    assert m[0]["authors"] == ["J\u00fcrgen M\u00fcller", "Ada Lovelace"]
+    assert m[0]["landing_url"] == "https://proceedings.mlr.press/v235/abbas24a.html" and m[0]["is_open_access"]
+    k = list(REGISTRY["dblp"].search(ctx, "kdd", ctx.venues["kdd"], ctx.years))
+    assert k[0]["doi"] == "10.1145/3690624.3709001" and k[0]["pub_year"] == 2025
+    assert (ctx.work / "cache" / "dblp_dump_index.json").exists()
+    dump.write_bytes(b"")                                               # rewritten with the same size: cache reused
+    ctx2 = Ctx(cfg)
+    with gzip.open(dump, "wt", encoding="latin-1") as f:
+        f.write(DUMP)
+    monkeypatch.setattr(dblp, "scan_dump", lambda *a, **k: (_ for _ in ()).throw(AssertionError("cache not used")))
+    assert len(list(REGISTRY["dblp"].search(ctx2, "icml", ctx2.venues["icml"], ctx2.years))) == 1
+    pipeline.enumerate_candidates(ctx2)
+    assert ctx2.state.count("kdd", eligible=1) == 1
+
+
+def test_dblp_bot_check_is_explained():
+    class R:
+        status_code, content = 200, b"<html><title>Making sure you&#39;re not a bot!</title>anubis_challenge"
+
+        def json(self):
+            raise ValueError
+
+    class H:
+        def get(self, *a, **k):
+            return R()
+    with pytest.raises(SearchIncomplete, match="dblp_dump"):
+        dblp.search_toc(H(), "db/conf/icml/icml2024.bht")
 
 
 def test_dblp_config_check():

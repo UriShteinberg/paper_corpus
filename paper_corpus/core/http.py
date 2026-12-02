@@ -22,7 +22,7 @@ import requests
 log = logging.getLogger(__name__)
 
 BLOCK_MARKERS = (b"cf-chl", b"Just a moment...", b"challenge-platform", b"Attention Required",
-                 b"g-recaptcha", b"hcaptcha", b"Access Denied")
+                 b"g-recaptcha", b"hcaptcha", b"Access Denied", b"anubis_challenge")
 UNLOCKER_ENDPOINT = "https://api.brightdata.com/request"
 
 

@@ -3,6 +3,14 @@
 Each version fixed a real problem met while building the November 2026 corpus. The reasons are kept here because
 they explain most design decisions in the code.
 
+## v2.0.1 (December 2026)
+- **dblp lists come from dblp's XML snapshot** (`dblp_dump` in config_ml.yaml). The first smoke test found that
+  dblp.org now answers programs with a browser check (Anubis) instead of data, so every `enumerate` search
+  failed. dblp publishes the whole database as a monthly file with a DOI for bulk use; it is downloaded once in
+  a browser and read locally (line by line, no DTD needed), with a cached index. The live API stays as a
+  fallback, and a browser-check answer now says so plainly instead of "page failed".
+- Anubis challenge pages are recognised as bot protection by the HTTP client.
+
 ## v2.0.0 (December 2026)
 The ML venues phase: a second corpus of about 30,000 papers from general ML/AI venues, in `config_ml.yaml`.
 - **New listing source: dblp** (`sources/dblp.py`). Reads whole proceedings tables of contents through the dblp

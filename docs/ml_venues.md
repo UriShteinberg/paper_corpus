@@ -17,7 +17,9 @@ sections by GROBID. Appendices, checklists, surveys, position papers, tutorials 
 1. **The list of papers comes from dblp** (dblp.org), the big free index of computer science papers. For each
    venue and year, dblp has a "table of contents" with every paper: title, authors, pages, and a link to the
    paper's official page. dblp's data is free to reuse (CC0). dblp has no abstracts; GROBID reads them from
-   the PDF.
+   the PDF. Since late 2026 dblp.org asks for a browser check before answering programs, so the scraper reads
+   dblp's **official data file** instead: a monthly snapshot of all of dblp (one file, about 1 GB, with a DOI),
+   which you download once in your browser (step 5a). It is faster, and it makes the corpus reproducible.
 2. **The PDF comes from the venue's own website**, worked out from the official page link:
 
    | Venue | Official page | PDF |
@@ -118,13 +120,31 @@ It should print `true`.
 
 Go back to terminal 1 (in `~/paper_corpus`, with `.venv` on).
 
-**Step 5a: list the papers.** This asks dblp for every venue and year: 10 venues × 7 years, 10 to 25 minutes
-because dblp is asked politely (one request per second). It can be stopped with Ctrl+C and rerun.
+**Step 5a: download the dblp data file (once).**
+1. In your Windows browser, open `https://doi.org/10.4230/dblp.xml`. It leads to dblp's page on DROPS
+   (Dagstuhl's publication server) listing the monthly snapshots.
+2. Click the newest one ("Monthly Snapshot XML Release of …") and download its `.xml.gz` file, named like
+   `dblp-2026-12-01.xml.gz` (about 1 GB). You do **not** need the `.dtd` file.
+3. Back in Ubuntu, make a folder for it:
+   ```bash
+   mkdir -p ~/paper_corpus/dblp
+   ```
+4. Move the file there under the name the config expects (`dblp.xml.gz`):
+   ```bash
+   mv /mnt/c/Users/<you>/Downloads/dblp-*.xml.gz ~/paper_corpus/dblp/dblp.xml.gz
+   ```
+5. Check it is there and about 1 GB:
+   ```bash
+   ls -lh ~/paper_corpus/dblp/
+   ```
+
+**Step 5b: list the papers.** The first time, this reads the whole file (a few minutes, with a progress bar)
+and keeps only our 10 venues; the result is cached in `work_ml/cache/`, so later runs take seconds.
 ```bash
 python -m paper_corpus enumerate --config config_ml.yaml
 ```
 
-**Step 5b: look at the counts.**
+**Step 5c: look at the counts.**
 ```bash
 python -m paper_corpus status --config config_ml.yaml
 ```
@@ -135,17 +155,19 @@ dblp names that year's table of contents differently. To fix it:
 3. the address ends with something like `db/conf/kdd/kdd2025.html`; the key is the same with `.bht`:
    `db/conf/kdd/kdd2025.bht`,
 4. add it to that venue's `toc:` list in `config_ml.yaml`, with `{year}` in place of the year if the pattern
-   repeats, and rerun step 5a.
+   repeats, and rerun step 5b.
+
+(If the browser check stops you, it clears by itself in a few seconds; you are a human with a browser.)
 
 Send me the status output either way.
 
-**Step 5c: fetch 200 papers.** With 10 venues the balance gives each about 20.
+**Step 5d: fetch 200 papers.** With 10 venues the balance gives each about 20.
 ```bash
 python -m paper_corpus fetch --config config_ml.yaml --target 200
 ```
 This takes about 10–15 minutes. Ctrl+C stops it safely; rerunning continues.
 
-**Step 5d: check.**
+**Step 5e: check.**
 ```bash
 python -m paper_corpus status --config config_ml.yaml
 ```
@@ -224,7 +246,8 @@ echo 'fetch_workers: 2' > local_ml.yaml
 
 ## 8. Rules followed (why some routes are not used)
 
-- dblp metadata is CC0; the API is used at one request per second.
+- dblp metadata is CC0. The paper lists come from dblp's published monthly data file (DOI 10.4230/dblp.xml),
+  which dblp provides for bulk use; dblp.org's browser check is never bypassed.
 - NeurIPS, PMLR (ICML, UAI, CHIL, ML4H) and AAAI are open access proceedings; ICLR papers on OpenReview are
   CC BY 4.0. Each site gets at most one request per second.
 - arXiv copies are fetched from `export.arxiv.org`, arXiv's address for automated access, one request every
