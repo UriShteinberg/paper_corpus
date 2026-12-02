@@ -33,7 +33,7 @@ sections by GROBID. Appendices, checklists, surveys, position papers, tutorials 
 
    **The arXiv step** (every venue, only when the official PDF can't be had): one search of arXiv's API for
    the exact title, accepted only if the first author also matches, then the arXiv PDF. arXiv asks for one
-   request every 3 seconds, so each such paper takes about 6 seconds; other venues keep downloading meanwhile.
+   request every 3 seconds (the config uses 4), so each such paper takes about 8 seconds; other venues keep downloading meanwhile.
    These papers are marked `via: arxiv`.
 
    So for most venues no page is opened at all: the PDF address is computed. That makes it fast and polite.

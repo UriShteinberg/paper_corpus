@@ -45,6 +45,7 @@ class Http:
         self.host_blocks = Counter()
         self._locks = {}
         self._locks_guard = threading.Lock()
+        self._hold = {}               # host -> monotonic time before which nobody may ask it (after a 429)
 
     # ---------- basics ----------
     def _wait(self, url):
@@ -61,7 +62,15 @@ class Http:
             dt = time.monotonic() - self._last.get(host, 0.0)
             if dt < interval:
                 time.sleep(interval - dt)
+            hold = self._hold.get(host, 0.0) - time.monotonic()
+            if hold > 0:
+                time.sleep(hold)
             self._last[host] = time.monotonic()
+
+    def _back_off(self, url, seconds):
+        """A 'too many requests' answer pauses EVERY request to that host, not just this worker's."""
+        host = urlparse(url).netloc
+        self._hold[host] = max(self._hold.get(host, 0.0), time.monotonic() + seconds)
 
     def get(self, url, params=None, retries=4, headers=None, timeout=None):
         """GET with retries on network errors, 429 and 5xx. Returns the Response, or None if nothing arrived.
@@ -79,9 +88,18 @@ class Http:
                 continue
             if r.status_code == 429 or r.status_code >= 500:
                 wait = r.headers.get("Retry-After")
-                wait = float(wait) if wait and wait.isdigit() else 2 ** (attempt + 1)
+                if wait and wait.isdigit():
+                    wait = float(wait)
+                elif r.status_code == 429:
+                    wait = 20.0 * (attempt + 1)          # 20, 40, 60, 80 s: give the site real rest
+                else:
+                    wait = 2 ** (attempt + 1)
+                wait = min(wait, 120)
                 log.debug("GET %s -> %d, retrying in %.0fs", url, r.status_code, wait)
-                time.sleep(min(wait, 60))
+                if r.status_code == 429:
+                    self._back_off(url, wait)            # the next _wait() sleeps; others wait too
+                else:
+                    time.sleep(wait)
                 if attempt == retries - 1:
                     return r
                 continue

@@ -116,3 +116,20 @@ def test_elsevier_refusal_remembered_for_the_run(monkeypatch):
     assert f.fetch(ctx, {"doi": "10.1/a"}, {}) == Miss("elsevier_unauthorized_403")
     assert f.fetch(ctx, {"doi": "10.1/b"}, {}) == Miss("elsevier_unauthorized_403")
     assert len(n) == 1
+
+
+def test_429_pauses_every_worker_for_that_host(monkeypatch):
+    """After 'too many requests' the whole host is paused, so parallel workers can't keep hammering it."""
+    from paper_corpus.core import http as http_mod
+    h = http_mod.Http("e@x.org", {"default": 0})
+    slept = []
+    monkeypatch.setattr(http_mod.time, "sleep", lambda s: slept.append(round(s)))
+    answers = [FakeResp(429), FakeResp(200)]
+    monkeypatch.setattr(h.s, "get", lambda *a, **k: answers.pop(0))
+    assert h.get("https://export.arxiv.org/api/query").status_code == 200
+    assert slept and slept[0] >= 19                   # the retry waited for the host-wide pause
+    assert h._hold["export.arxiv.org"] > 0
+    slept.clear()
+    monkeypatch.setattr(h.s, "get", lambda *a, **k: FakeResp(200))
+    h.get("https://other.example/x")
+    assert not slept                                  # other hosts are not paused

@@ -3,6 +3,12 @@
 Each version fixed a real problem met while building the November 2026 corpus. The reasons are kept here because
 they explain most design decisions in the code.
 
+## v2.0.5 (December 2026)
+- **A 429 ("too many requests") now pauses every worker's requests to that site.** Before, only the worker that
+  got the answer slept, while the other parallel workers kept asking; arXiv answered 429 to 30 of about 150
+  searches in the 400-paper smoke test. The pause is 20, 40, 60, 80 s (or the site's Retry-After).
+- arXiv interval 4 s (arXiv asks for at least 3).
+
 ## v2.0.4 (December 2026)
 - **New fetcher `arxiv`** (fulltext/arxiv.py), last in every ML venue's chain: arXiv API title search (exact
   phrase), accepted only if the title matches and the first author's family name is among the authors, then

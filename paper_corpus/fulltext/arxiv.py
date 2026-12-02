@@ -14,7 +14,8 @@ How:
 
 arXiv's terms ask for one request every 3 seconds over one connection: config rate_limits gives
 export.arxiv.org 3.0 seconds, and core/http.py sends requests to one host one at a time even with parallel
-workers. So each arXiv paper costs about 6 seconds; the rest of the run continues in parallel.
+workers. config_ml.yaml uses 4 seconds for a margin, so each arXiv paper costs about 8 seconds; the rest of
+the run continues in parallel. A "too many requests" answer (429) pauses every request to arXiv for 20-80 s.
 
 The arXiv version may differ a little from the published one (a preprint or camera-ready); papers taken this way
 have via = "arxiv" in the state database and the dataset, so they can be counted or excluded later.

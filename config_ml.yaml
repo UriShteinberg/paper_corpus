@@ -72,7 +72,7 @@ rate_limits:
   default: 1.0
   dblp.org: 1.0
   api.unpaywall.org: 0.2
-  export.arxiv.org: 3.0        # arXiv's rule: one request every 3 seconds (arxiv.org links are sent here)
+  export.arxiv.org: 4.0        # arXiv asks for at least 3 s between requests; 4 s leaves a margin
   proceedings.neurips.cc: 1.0
   proceedings.mlr.press: 1.0
   openreview.net: 1.0
