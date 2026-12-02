@@ -242,11 +242,58 @@ def test_pdf_rewrites_per_venue():
         == "https://proceedings.neurips.cc/paper_files/paper/2024/file/abc-Paper-Conference.pdf"
     assert first_url("neurips", "https://proceedings.neurips.cc/paper/2020/hash/abc-Abstract.html") \
         == "https://proceedings.neurips.cc/paper/2020/file/abc-Paper.pdf"
-    assert first_url("icml", "https://proceedings.mlr.press/v235/abbas24a.html") \
-        == "https://proceedings.mlr.press/v235/abbas24a/abbas24a.pdf"
-    assert first_url("chil", "https://proceedings.mlr.press/v248/lee24a.html") \
-        == "https://proceedings.mlr.press/v248/lee24a/lee24a.pdf"
-    assert first_url("iclr", "https://openreview.net/forum?id=XyZ") == "https://openreview.net/pdf?id=XyZ"
+    assert first_url("iclr", "https://proceedings.iclr.cc/paper_files/paper/2026/hash/ab12-Abstract-Conference.html") \
+        == "https://proceedings.iclr.cc/paper_files/paper/2026/file/ab12-Paper-Conference.pdf"
+    ml = load_config(ROOT / "config_ml.yaml")
+    s = open_pdf.settings_for(type("C", (), {"cfg": ml})(), ml["venues"]["iclr"])
+
+    class Page:                        # the forum page itself is tried last, after both API servers
+        def fetch_robust(self, url):
+            return None, url, "blocked_or_failed(status=403)"
+    urls = list(open_pdf.candidate_pdf_urls(Page(), {"landing_url": "https://openreview.net/forum?id=Xy-Z_1"},
+                                            "e", s, {}))
+    assert urls == ["https://api2.openreview.net/pdf?id=Xy-Z_1", "https://api.openreview.net/pdf?id=Xy-Z_1"]
+
+
+def test_pmlr_uses_the_paper_page():
+    """PMLR keeps newer PDFs on GitHub and older ones on its own site; the paper page links the right one."""
+    ml = load_config(ROOT / "config_ml.yaml")
+    s = open_pdf.settings_for(type("C", (), {"cfg": ml})(), ml["venues"]["icml"])
+
+    class Page:
+        def fetch_robust(self, url):
+            html = (b'<meta name="citation_pdf_url" '
+                    b'content="https://raw.githubusercontent.com/mlresearch/v235/main/assets/liu24p/liu24p.pdf">')
+            return html, url, "direct"
+    urls = list(open_pdf.candidate_pdf_urls(Page(), {"landing_url": "https://proceedings.mlr.press/v235/liu24p.html"},
+                                            "e", s, {}))
+    assert urls == ["https://raw.githubusercontent.com/mlresearch/v235/main/assets/liu24p/liu24p.pdf"]
+
+
+def test_not_found_does_not_skip_a_site():
+    """404s on one site must not stop later papers there (this skipped every older PMLR volume once)."""
+    calls = []
+
+    class H:
+        def get_json(self, *a, **k):
+            return None
+
+        def fetch_robust(self, url):
+            calls.append(url)
+            if url.endswith("ok.pdf"):
+                return b"%PDF-1.7", url, "direct"
+            return None, url, "blocked_or_failed(status=404)"
+    s = {"patterns": ["https://site.example/{source_id}"], "use_landing_page": False, "use_unpaywall": False}
+    misses = {}
+    for i in range(open_pdf.MISS_LIMIT + 3):
+        open_pdf.get_pdf(H(), {"source_id": f"p{i}.pdf"}, "e", s, misses)
+    got = open_pdf.get_pdf(H(), {"source_id": "ok.pdf"}, "e", s, misses)
+    assert got[0] == b"%PDF-1.7"
+    misses = {}
+    H.fetch_robust = lambda self, url: (None, url, "blocked_or_failed(status=403)")
+    for i in range(open_pdf.MISS_LIMIT):
+        open_pdf.get_pdf(H(), {"source_id": f"q{i}.pdf"}, "e", s, misses)
+    assert open_pdf.get_pdf(H(), {"source_id": "x.pdf"}, "e", s, misses)[2] == "source_skipped"
 
 
 def test_blocked_publishers_are_never_asked():

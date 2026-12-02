@@ -240,8 +240,8 @@ A second, separate corpus: run every command with `--config config_ml.yaml`. It 
 | Venue | Listing | PDF | Notes |
 |---|---|---|---|
 | NeurIPS | dblp | proceedings.neurips.cc, address computed from the paper page | Datasets & Benchmarks track excluded |
-| ICML, UAI, CHIL, ML4H | dblp | proceedings.mlr.press (PMLR), address computed | |
-| ICLR | dblp | openreview.net/pdf (CC BY 4.0), address computed | |
+| ICML, UAI, CHIL, ML4H | dblp | PMLR, link read from the paper page (GitHub for newer volumes) | |
+| ICLR | dblp | 2026: proceedings.iclr.cc, address computed; 2020–2025: OpenReview API (CC BY 4.0) | openreview.net refuses scripts |
 | AAAI | dblp | ojs.aaai.org, link read from the paper page | under 5 pages (student abstracts, demos) excluded |
 | KDD, ICDM, IJCAI | dblp | author copies only (arXiv, repositories, via Unpaywall) | publisher sites blocked until permission |
 

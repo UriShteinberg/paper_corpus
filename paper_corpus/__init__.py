@@ -19,4 +19,4 @@ source (for example OpenReview or the ACL Anthology) means writing one small plu
 docs/adding_a_source.md.
 """
 
-__version__ = "2.0.2"
+__version__ = "2.0.3"

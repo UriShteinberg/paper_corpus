@@ -61,6 +61,27 @@ def rewrite(url, rules):
     return out if out != url else None
 
 
+def alternatives(url, rules):
+    """Each [regex, template] rule that matches `url` gives one more candidate address, in order.
+
+    The template is the WHOLE new address, with \\1, \\2 for the regex groups. Unlike pdf_url_rewrites
+    (applied one after another to make ONE address), these are separate tries, e.g. OpenReview's API servers:
+        ['openreview\\.net/forum\\?id=(.+)$', 'https://api2.openreview.net/pdf?id=\\1']
+    """
+    out = []
+    for a, b in rules or []:
+        m = re.search(a[3:] if a.startswith("re:") else a, url)
+        if m:
+            out.append(m.expand(b))
+    return out
+
+
+def _counts_as_miss(via):
+    """A 'not found' answer (404/410) means this paper is not at that address, not that the site refuses us,
+    so it must not count towards skipping the whole site (that skipped every older PMLR volume once)."""
+    return not any(f"status={c}" in (via or "") for c in (404, 410))
+
+
 def _landing_key(page_url):
     """Miss-counter key per site: 'landing:<host>', or 'landing:doi/<prefix>' for doi.org links (one publisher)."""
     m = re.match(r"https?://(dx\.)?doi\.org/(10\.\d+)/", page_url)
@@ -117,6 +138,8 @@ def candidate_pdf_urls(http, meta, email, settings, misses):
 
     if landing and settings.get("rewrites"):
         yield from fresh([rewrite(landing, settings["rewrites"])])
+    if landing and settings.get("alternatives"):
+        yield from fresh(alternatives(landing, settings["alternatives"]))
     if doi and settings.get("use_unpaywall", True):
         data = http.get_json(f"https://api.unpaywall.org/v2/{doi}", params={"email": email})
         if data:
@@ -148,8 +171,9 @@ def get_pdf(http, meta, email, settings, misses):
         if content and content[:5] == b"%PDF-":
             misses[src] = 0
             return content, final, via
-        misses[src] = misses.get(src, 0) + 1
-        if misses[src] == MISS_LIMIT:
+        if content or _counts_as_miss(via):
+            misses[src] = misses.get(src, 0) + 1
+        if misses.get(src, 0) == MISS_LIMIT:
             log.info("%s returned no PDF %d times in a row; skipping it from now on", src, MISS_LIMIT)
         last = via if not content else "not_a_pdf"
         log.debug("PDF candidate failed %s: %s", url, last)
@@ -161,6 +185,7 @@ def settings_for(ctx, venue):
     g = ctx.cfg.get("pdf") or {}
     return {"patterns": list(venue.get("pdf_url_patterns") or []),
             "rewrites": list(venue.get("pdf_url_rewrites") or []),
+            "alternatives": list(venue.get("pdf_url_alternatives") or []),
             "blocked_hosts": list(g.get("blocked_hosts", DEFAULT_BLOCKED_HOSTS))
             + list(venue.get("pdf_blocked_hosts") or []),
             "use_unpaywall": g.get("use_unpaywall", True),

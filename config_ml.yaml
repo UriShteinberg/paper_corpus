@@ -77,6 +77,10 @@ rate_limits:
   proceedings.mlr.press: 1.0
   openreview.net: 1.0
   ojs.aaai.org: 1.0
+  raw.githubusercontent.com: 1.0   # PMLR PDFs of newer volumes
+  proceedings.iclr.cc: 1.0
+  api2.openreview.net: 1.0
+  api.openreview.net: 1.0
 
 # ----------------------------------------------------------------------------------------------- rules
 # dblp has no abstracts and no publication types, so those checks are off. What is left:
@@ -120,8 +124,8 @@ venues:
     listing:
       source: dblp
       toc: ["db/conf/icml/icml{year}.bht"]
-    pdf_url_rewrites: &pmlr    # .../v235/abbas24a.html -> .../v235/abbas24a/abbas24a.pdf
-      - ['re:^(https?://proceedings\.mlr\.press/v\d+/)([^/]+)\.html$', '\1\2/\2.pdf']
+    # PMLR: no computed address. Newer volumes keep their PDFs on GitHub (raw.githubusercontent.com/mlresearch),
+    # older ones on proceedings.mlr.press; the paper's page always links the right one (citation_pdf_url).
 
   iclr:
     <<: *ml
@@ -129,8 +133,13 @@ venues:
     listing:
       source: dblp
       toc: ["db/conf/iclr/iclr{year}.bht"]
-    pdf_url_rewrites:          # OpenReview, CC BY 4.0
-      - ["openreview.net/forum?id=", "openreview.net/pdf?id="]
+    pdf_url_rewrites:          # 2026 on: proceedings.iclr.cc, laid out like NeurIPS
+      - ["/hash/", "/file/"]
+      - ["-Abstract-Conference.html", "-Paper-Conference.pdf"]
+    pdf_url_alternatives:      # 2020-2025: OpenReview (CC BY 4.0). openreview.net refuses scripts (403), so
+      # use OpenReview's API servers, its documented route for programs (also used by its Python client)
+      - ['openreview\.net/forum\?id=(.+)$', 'https://api2.openreview.net/pdf?id=\1']
+      - ['openreview\.net/forum\?id=(.+)$', 'https://api.openreview.net/pdf?id=\1']
 
   uai:
     <<: *ml
@@ -138,7 +147,6 @@ venues:
     listing:
       source: dblp
       toc: ["db/conf/uai/uai{year}.bht"]
-    pdf_url_rewrites: *pmlr
 
   chil:
     <<: *ml
@@ -146,7 +154,6 @@ venues:
     listing:
       source: dblp
       toc: ["db/conf/chil/chil{year}.bht"]
-    pdf_url_rewrites: *pmlr
 
   ml4h:
     <<: *ml
@@ -154,7 +161,6 @@ venues:
     listing:
       source: dblp
       toc: ["db/conf/ml4h/ml4h{year}.bht", "db/conf/nips/ml4h{year}.bht"]   # 2019-2020: a NeurIPS workshop
-    pdf_url_rewrites: *pmlr
 
   # --- PDF address read from the official page (one extra request per paper) ---------------------------
   aaai:

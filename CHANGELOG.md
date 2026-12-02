@@ -3,6 +3,17 @@
 Each version fixed a real problem met while building the November 2026 corpus. The reasons are kept here because
 they explain most design decisions in the code.
 
+## v2.0.3 (December 2026)
+Fixes from the first ML smoke test (200 papers): every ICLR 2020–2025 and every older PMLR paper failed.
+- **"Not found" no longer skips a whole site.** Newer PMLR volumes keep their PDFs on GitHub, so the computed
+  proceedings.mlr.press address gave 404 for them; after 5 such answers the site was skipped for the run,
+  which blocked exactly the older volumes that ARE on proceedings.mlr.press. Only refusals (403, 429, no
+  answer, not a PDF) count now.
+- **PMLR venues (ICML, UAI, CHIL, ML4H) use the paper page's citation_pdf_url** instead of a computed address.
+- **ICLR:** 2026 is on proceedings.iclr.cc (computed address, like NeurIPS). For 2020–2025, openreview.net
+  refuses scripted PDF downloads (403); OpenReview's API servers are tried instead, its documented route
+  for programs. New venue setting `pdf_url_alternatives` (each matching rule gives a separate try).
+
 ## v2.0.2 (December 2026)
 - **dblp dump reader lost about 40% of the papers.** In dblp.xml one record often ends and the next begins on
   the same line (`</inproceedings><inproceedings key=...>`); the reader ignored the rest of that line, so a

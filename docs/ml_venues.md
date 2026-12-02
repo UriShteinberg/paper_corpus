@@ -25,8 +25,9 @@ sections by GROBID. Appendices, checklists, surveys, position papers, tutorials 
    | Venue | Official page | PDF |
    |---|---|---|
    | NeurIPS | proceedings.neurips.cc/…/hash/…-Abstract-Conference.html | same address with `file` and `-Paper-Conference.pdf` |
-   | ICML, UAI, CHIL, ML4H | proceedings.mlr.press/v235/abbas24a.html | proceedings.mlr.press/v235/abbas24a/abbas24a.pdf |
-   | ICLR | openreview.net/forum?id=… | openreview.net/pdf?id=… |
+   | ICML, UAI, CHIL, ML4H | proceedings.mlr.press/v235/abbas24a.html | read from the page (newer volumes keep PDFs on GitHub) |
+   | ICLR 2026 | proceedings.iclr.cc/…/hash/…-Abstract-Conference.html | same address with `file` and `-Paper-Conference.pdf` |
+   | ICLR 2020–2025 | openreview.net/forum?id=… | OpenReview's API servers (api2.openreview.net/pdf?id=…); openreview.net itself refuses scripts |
    | AAAI | ojs.aaai.org/…/article/view/… | read from the page (one extra request) |
    | KDD, ICDM, IJCAI | the publisher (ACM, IEEE, IJCAI) | **not used**: only free author copies (arXiv, university pages) found through Unpaywall |
 

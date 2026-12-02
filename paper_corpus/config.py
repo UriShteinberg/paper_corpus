@@ -152,9 +152,10 @@ def _check_venue(key, v):
             v["volumes"] = {int(k): int(y) for k, y in vols.items()}
         except (TypeError, ValueError):
             raise ConfigError(f"{where}: volumes must map numbers to years, e.g. {{316: 2024}}") from None
-    for pair in v.get("pdf_url_rewrites") or []:
-        if not (isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(x, str) for x in pair)):
-            raise ConfigError(f"{where}: pdf_url_rewrites entries must be [from, to] pairs of strings")
+    for k in ("pdf_url_rewrites", "pdf_url_alternatives"):
+        for pair in v.get(k) or []:
+            if not (isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(x, str) for x in pair)):
+                raise ConfigError(f"{where}: {k} entries must be [from, to] pairs of strings")
     vf = v.get("volume_files")
     if vf is not None:
         if not isinstance(vf, dict) or "doi_pattern" not in vf:
