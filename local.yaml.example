@@ -1,0 +1,10 @@
+# Copy to local.yaml (same folder as config.yaml). Anything here overrides config.yaml.
+# local.yaml is personal: don't share it, and updates never overwrite it.
+
+contact_email: "you@post.bgu.ac.il"
+
+# Examples of overrides:
+# target_total: 12            # smoke test
+# grobid: {url: "http://localhost:8071", workers: 2}
+# venues:
+#   lancet_dh: {enabled: false}

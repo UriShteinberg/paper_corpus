@@ -1,9 +1,18 @@
-"""Parse JATS full-text XML (PMC / Europe PMC) into plain-text sections.
-Figures, tables, display formulas and supplementary material are dropped."""
+"""Parse JATS XML (the standard journal-article format used by PubMed Central) into a DOC.
+
+JATS labels every part of an article, so extraction is exact:
+  <article article-type="research-article">
+    <front><article-meta>  title, abstract, keywords, license, article categories
+    <body>   nested <sec> elements, each with a <title> and <p> paragraphs
+    <back>   <ref-list> references, acknowledgements (dropped)
+
+Figures, tables, display formulas, media and supplementary material are removed before the text is read,
+keeping any sentence that continues after them. Graphical and teaser abstracts are skipped.
+"""
 
 import copy
 
-from .util import norm, parse_xml, remove_keep_tail, text_of
+from ..core.util import norm, parse_xml, remove_keep_tail, text_of
 
 DROP_TAGS = {"fig", "fig-group", "table-wrap", "table-wrap-group", "table", "graphic", "inline-graphic",
              "media", "supplementary-material", "disp-formula", "disp-formula-group", "object-id"}
@@ -12,6 +21,7 @@ HEADING_GROUP_TYPES = {"heading", "display-channel", "article-type"}
 
 
 def _clean(el):
+    """A copy of `el` with every DROP_TAGS element removed (text after them kept)."""
     el = copy.deepcopy(el)
     for bad in [e for e in el.iter() if isinstance(e.tag, str) and e.tag in DROP_TAGS]:
         remove_keep_tail(bad)
@@ -19,7 +29,7 @@ def _clean(el):
 
 
 def _blocks(sec):
-    """Text blocks directly inside a sec (not inside nested secs)."""
+    """Text blocks directly inside a section (not inside its sub-sections). List items get a '- ' prefix."""
     out = []
     for child in sec:
         if not isinstance(child.tag, str) or child.tag in ("title", "label", "caption", "sec", "boxed-text"):
@@ -37,19 +47,19 @@ def _blocks(sec):
 
 
 def _walk(sec, level, sections):
+    """Depth-first walk: one entry per <sec> (and boxed text panel), level = nesting depth."""
     heading = text_of(sec.find("title"))
     if not heading and sec.tag == "boxed-text":
         heading = text_of(sec.find("caption/title"))
-    entry = {"heading": heading, "level": level, "text": ""}
+    entry = {"heading": heading, "level": level, "text": "\n\n".join(_blocks(sec))}
     sections.append(entry)
-    paras = _blocks(sec)
-    entry["text"] = "\n\n".join(paras)
     for child in sec:
         if isinstance(child.tag, str) and child.tag in ("sec", "boxed-text"):
             _walk(child, level + 1, sections)
 
 
 def _abstract(meta):
+    """Structured abstracts become 'Background: ...' lines; graphical/teaser abstracts are skipped."""
     parts = []
     for ab in meta.findall("abstract"):
         if (ab.get("abstract-type") or "").lower() in SKIP_ABSTRACT_TYPES:
@@ -67,14 +77,14 @@ def _abstract(meta):
 
 
 def _heading_subjects(meta):
+    """The publisher's section heading(s), e.g. 'Viewpoint' or 'Original Paper' (topic subjects ignored)."""
     cats = meta.find("article-categories")
     if cats is None:
         return []
     groups = cats.findall(".//subj-group")
     typed = [g for g in groups if (g.get("subj-group-type") or "").lower() in HEADING_GROUP_TYPES]
-    use = typed or groups[:1]
     out = []
-    for g in use:
+    for g in typed or groups[:1]:
         for s in g.findall("subject"):
             t = text_of(s)
             if t:
@@ -82,7 +92,8 @@ def _heading_subjects(meta):
     return out
 
 
-def parse_jats(xml_bytes):
+def parse(xml_bytes):
+    """JATS XML bytes -> DOC (see core/records.py), or None if the file has no article metadata."""
     root = parse_xml(xml_bytes)
     if root is None:
         return None
@@ -109,9 +120,8 @@ def parse_jats(xml_bytes):
 
     body = root.find("body")
     if body is not None:
-        body = _clean(body)
         sections = []
-        _walk(body, 0, sections)
+        _walk(_clean(body), 0, sections)
         doc["sections"] = [s for s in sections if s["text"] or s["heading"]]
         # drop an empty level-0 placeholder when the body only holds <sec>s
         if doc["sections"] and doc["sections"][0]["level"] == 0 and not doc["sections"][0]["text"]:

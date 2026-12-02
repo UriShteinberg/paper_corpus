@@ -1,177 +1,357 @@
-# mi_corpus: medical informatics paper corpus (v0.5.3)
+# paper_corpus
 
-## Changes in v0.5.3
-- `books`: each volume PDF first identifies its own volume (from the DOIs printed where the page offset predicts) and only cuts papers of that volume. Earlier matches from the same file that belong to other volumes are undone (status `failed`, reason `book_mismatch_reset`) so the right book can supply them. The title fallback ignores common words.
+A configurable scraper that builds a **plain-text corpus of scientific papers** from open, permitted sources. For each
+venue (journal or conference) it:
+1. Lists every paper.
+2. Keeps original research only.
+3. Downloads the full text.
+4. Splits it into clean sections (no figures or tables).
+5. Saves it with its metadata and a full record of how each paper was selected.
 
-## Changes in v0.5.2
-- A search that returns all its pages but up to 3% fewer records than Europe PMC announced counts as complete (its totals run slightly high).
+It was built at BGU (Shapira lab) for the creativity-refinement project. The included `config.yaml` reproduces the
+November 2026 medical informatics corpus: **10,907 papers from 8 venues, 2020 to 2026**. The code itself doesn't
+depend on any venue. Adding a journal that an existing source covers takes a few lines of YAML, and adding a new
+kind of source (e.g. OpenReview for ML conferences) takes one small plugin class.
 
-## Changes in v0.5.1
-- Europe PMC search: pages of 500 records with up to 3 minutes each and 3 retries per page. An incomplete search now stops with a clear error, and `enumerate` names the venues to rerun. A partial result is never saved as complete (this is what dropped npj 2020–2023).
+**Design principles**
+- **Only open, permitted routes.** It uses official APIs and open access copies only. It never scrapes paywalled
+  content or websites whose terms forbid it.
+- **Everything is traceable.** Every candidate paper is kept with the reason it was accepted, excluded or failed.
+- **Every step can resume.** Stop any command at any time and rerun it; nothing is lost and nothing is redone.
+- **Deterministic.** The same config and seed always select the same papers.
 
-## Changes in v0.5 (scale-up to 10,000)
-- **Scope:** years 2020–2026, target 10,000. New fully open access venues: JAMIA Open, JMIR Medical Informatics, BMC Medical Informatics and Decision Making. MEDINFO/MIE 2-page short papers are now included (min 300 words for those venues).
-- **Whole-book route for MEDINFO/MIE (`books`).** Each proceedings volume is one open access PDF. `books --download` tries to fetch them; any it can't get, you download in your browser into `books/` as `SHTI<volume>.pdf`. `books` then cuts every volume into papers using the page ranges from the metadata, checking each paper's DOI or title on its first page.
-- **`reparse`:** once GROBID runs, re-extracts every PDF-based paper with section headings and without tables.
-- **`local.yaml`:** your email and other personal settings live here. Updates never replace this file.
-- **Blocked hosts:** the PMC and Europe PMC websites are never used for PDF downloads.
-- **Export adds `provenance/`:** `candidates.csv` lists every paper considered and why it was kept, excluded or failed; `audit_sample.csv` lists 30 papers across venues for a hand check.
-- **Subject rule:** JMIR "Research Letter" counts as research; BMC "Debate" is excluded.
+---
 
-### Run guide (v0.5.3)
-```bash
-echo 'contact_email: "you@post.bgu.ac.il"' > local.yaml    # once; survives all future updates
-python -m mi_corpus enumerate          # metadata for 2020–2026, all venues (a few minutes)
-python -m mi_corpus status             # check: every venue/year present (mie 2021 = volume 281)
-python -m mi_corpus books --download   # fetch the MEDINFO/MIE volume PDFs it can; lists the rest
-# download any listed volumes by hand into ./books as SHTI<volume>.pdf, then:
-python -m mi_corpus books              # cut the volumes into papers
-python -m mi_corpus fetch              # everything else, up to target_total
-python -m mi_corpus export
-```
-The volumes are 270, 281, 294, 302, 316, 327 and 336 (MIE 2020–2026) and 290, 310 and 329 (MEDINFO 2021, 2023 and 2025). In File Explorer the books folder is `\\wsl$\Ubuntu-24.04\home\<you>\mi_corpus\books`.
+## Contents
+- [Quick start](#quick-start)
+- [How it works](#how-it-works)
+- [Project layout](#project-layout)
+- [Configuration](#configuration)
+- [The venues in config.yaml](#the-venues-in-configyaml)
+- [Adding venues](#adding-venues)
+- [Better PDF text with GROBID](#better-pdf-text-with-grobid)
+- [Output](#output)
+- [Commands](#commands)
+- [Legal and ethical notes](#legal-and-ethical-notes)
+- [Tests](#tests)
+- [Known limitations](#known-limitations)
 
-**Optional, better PDF text:** install Docker Desktop with WSL integration, then run `docker run --rm --init -p 8070:8070 lfoppiano/grobid:0.8.2`. Check the GROBID docs for the current tag. With GROBID running before `books`, papers get section headings directly. If you start it later, run `python -m mi_corpus reparse` and then `export`.
+---
 
-## Changes in v0.4
-- Only open access PMC papers are queued (JAMIA's non-open-access papers always failed, slowly).
-- Full-text XML comes from NCBI E-utilities first (fast), with Europe PMC as the backup; server errors are retried once, not four times.
-- After the first Elsevier refusal, Elsevier is skipped for the rest of the run.
+## Quick start
 
-## Changes in v0.3
-- A PDF source (repository, publisher, landing page) that answers 5 times in a row without a PDF is skipped for the rest of the run, so MEDINFO/MIE papers without an open copy fail in about a second.
-
-## Changes in v0.2 (after the first smoke test)
-- **AMIA disabled.** Its PMC full text is free to read but not open access, so Europe PMC does not serve it, and PMC forbids bulk download from its website. Re-enable it in `config.yaml` only with a text-mining permission.
-- **Lancet Digital Health: Elsevier API fallback** for papers not yet in PMC. This needs a free `ELSEVIER_API_KEY` (see below).
-- **Faster failures.** Timeouts are 10 s to connect and 30 s to read. After 3 consecutive blocks from a host, the scraper stops calling it directly and uses Bright Data, or skips the host if no keys are set.
-- **PDF lookup order:** Unpaywall, then known URL patterns, then the publisher landing page. A paper usually needs at most one Bright Data call.
-- **Narrower title rule.** "Retrospective review of…" and chart reviews are no longer treated as review articles.
-- **`status` shows metadata exclusions:** it now lists why papers were excluded before download.
-
-This tool builds a text-only corpus of **original research** papers (2024 to 2026) from six venues: MEDINFO, MIE, AMIA Annual Symposium, JAMIA, The Lancet Digital Health and npj Digital Medicine. It saves the full text of each paper without figures or tables, plus its metadata. There are no derived features.
-
-## How it gets the papers
-
-| Venue | Source | Text extraction |
-|---|---|---|
-| AMIA, JAMIA, Lancet Digital Health, npj Digital Medicine | Europe PMC full-text XML (JATS) via PMC ID | Direct from the structured XML: section headings kept; figures, tables, display formulas, acknowledgements dropped |
-| MEDINFO (2025, vol 329), MIE (2024 vol 316, 2025 vol 327, 2026 vol 336) | Open access PDF via the DOI (Unpaywall, then the publisher page) | GROBID if running, otherwise PyMuPDF. The PDF is kept only when text extraction fails |
-
-- **Paper lists and metadata:** every venue is listed with the Europe PMC search API.
-- **JAMIA:** only papers whose full text is in PMC (open access or deposited manuscripts). Paywalled papers are never scraped.
-- **Bright Data:** only a fallback. A request goes through the Web Unlocker only when a public page (in practice the IOS Press or Sage pages for MEDINFO/MIE) answers a normal request with bot protection.
-
-**Eligibility rules:**
-- **Year:** 2024 to 2026. For proceedings this is the conference year.
-- **Publication type:** reviews, systematic reviews, meta-analyses, editorials, comments, letters, perspectives, viewpoints, policy pieces and corrections are excluded. The rules check Europe PMC publication types, JATS `article-type`, the article's heading subject and the title.
-- **Length:** MEDINFO/MIE items under 4 pages (posters, short communications) and any paper with under 800 body words are excluded.
-
-**Sampling:** the target is split evenly across venues. Within a venue the order is a seeded shuffle, taken round-robin across years. If a venue runs out or fails, its share goes to the other venues. If a venue fails 25 times with zero successes, it is dropped for that run. Raising `target_total` later continues the same order, so a 2,000-paper corpus contains the first 1,000.
-
-## Setup (WSL, Ubuntu-24.04 distro)
+Requirements: Python 3.10 or newer, Linux, macOS or Windows with WSL, and about 2 GB of disk for 10,000 papers
+including the raw cache. GROBID is optional.
 
 ```bash
-unzip mi_corpus.zip && cd mi_corpus
+unzip paper_corpus_v1.0.zip && cd paper_corpus
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-nano config.yaml          # set contact_email (your BGU address)
+echo 'contact_email: "you@university.ac.il"' > local.yaml     # sent to the APIs as polite identification
 ```
 
-Optional, for better PDF text from MEDINFO/MIE: run GROBID in Docker. Check the GROBID docs for the current image tag.
+Rebuild the corpus:
+```bash
+python -m paper_corpus enumerate          # list all candidates and apply the metadata rules (a few minutes)
+python -m paper_corpus status             # check: every venue and year has rows
+python -m paper_corpus books --download   # MEDINFO/MIE: fetch the whole proceedings volumes (see below)
+python -m paper_corpus books              # cut the volumes into papers
+python -m paper_corpus fetch              # everything else, up to target_total (hours; resumable)
+python -m paper_corpus export             # write ./dataset
+```
+For a quick smoke test, run `python -m paper_corpus fetch --target 12` instead of the full `fetch`.
+
+Some IOS Press volumes have to be downloaded by hand in a browser: `books --download` lists the ones it couldn't
+fetch, and where to save them.
+
+Optional API keys, set as environment variables:
+- `ELSEVIER_API_KEY`: The Lancet Digital Health papers not yet in PubMed Central.
+- `BRIGHTDATA_API_KEY` and `BRIGHTDATA_ZONE`: a paid fallback for bot-protected pages.
+
+The corpus can be built without either.
+
+---
+
+## How it works
+
+```
+ config.yaml ──► enumerate ──► state.sqlite ──► books (whole volumes) ──┐
+   venues        list papers    one row per      fetch (paper by paper) ┼──► parse ──► rules ──► export ──► dataset/
+   rules         metadata       candidate                               │    sections   accept
+                 rules                           reparse (GROBID) ──────┘                or reject
+```
+
+| Step | What it does |
+|---|---|
+| `enumerate` | Asks each venue's **listing source** for every paper in the year range (metadata only, no full text). Applies the metadata rules (year, publication type, review titles, abstract, "can any full-text route get it?"). Stores each candidate with `eligible` = 0/1 and a reason. Then sets a fixed, seeded **download order**. |
+| `books` | For venues published as whole-volume PDFs: finds where each paper starts in the volume, checks it, cuts it out and parses it. |
+| `fetch` | Takes papers in queue order and tries the venue's **full-text chain** (e.g. PubMed Central, then Elsevier). It parses the text, applies the text rules, and records `accepted`, `rejected` or `failed`. It keeps venues balanced and stops at `target_total`. |
+| `reparse` | Re-extracts every PDF-based paper with GROBID, from the cache. |
+| `export` | Writes the dataset folder from the accepted papers. |
+
+**The state database** (`work/state.sqlite`) is the program's memory. Each candidate has two independent columns:
+- `eligible` is set by `enumerate` from metadata.
+- `status` is set when the text is processed:
+  - `pending`: not processed
+  - `accepted`
+  - `rejected`: text obtained, rules said no
+  - `failed`: no usable text
+
+Every outcome is committed immediately, which is why every command can be stopped and rerun safely.
+
+**What counts as original research** is decided in two places, both configurable in `config.yaml` under `rules:`:
+1. **Before download (metadata):**
+   - year in range
+   - not an excluded publication type (reviews, editorials, comments, letters, errata...)
+   - title doesn't announce a review ("...: a systematic review")
+   - has an abstract
+   - at least one full-text route can try it
+   - for proceedings: not front matter, and at least `min_pages` pages
+2. **After download (text):**
+   - not an excluded article type
+   - the publisher's section heading isn't Viewpoint, Comment, Perspective...
+   - at least `min_words` words of body text
+
+The rules run in a fixed order and the first match is recorded as the reason.
+
+---
+
+## Project layout
+
+```
+paper_corpus/
+  config.yaml              venues, rules and settings (this reproduces the Nov 2026 corpus)
+  local.yaml.example       copy to local.yaml for personal settings (email, overrides)
+  requirements.txt
+  paper_corpus/
+    __main__.py            command line
+    config.py              load config.yaml + local.yaml, fill defaults, check every venue
+    grobid_trial.py        `grobid-trial`: compare GROBID with PyMuPDF on cached PDFs
+    core/                  venue-independent machinery
+      pipeline.py          the steps: enumerate, fetch, reparse, export, status
+      rules.py             eligibility rules (prefilter before download, postfilter after)
+      state.py             the SQLite state database
+      http.py              shared HTTP client: rate limits, retries, block detection, Bright Data
+      records.py           the two record shapes every plugin produces (META, DOC)
+      context.py, util.py
+    sources/               LISTING SOURCES: "which papers exist?"
+      europepmc.py         Europe PMC search API (biomedical journals and proceedings)
+      _template.py         how to add one (example: OpenReview)
+    fulltext/              FULL-TEXT FETCHERS: "where is this paper's text?"
+      pmc.py               PubMed Central open access JATS XML (NCBI efetch, Europe PMC backup)
+      elsevier.py          Elsevier Article Retrieval API
+      open_pdf.py          free PDFs: Unpaywall, URL patterns, publisher landing pages
+      volumes.py           whole proceedings volumes cut into papers (`books`)
+      _template.py         how to add one (example: ACL Anthology)
+    parsers/               raw file -> clean sections
+      jats.py, elsevier_xml.py, grobid.py, pymupdf_text.py
+  docs/
+    grobid_setup.md        GROBID with Docker, step by step; reading the trial report
+    adding_a_source.md     adding venues and sources, with examples
+  tests/                   offline tests (no network): parsers, rules, config, fetchers, full runs, plugins
+  CHANGELOG.md             history from the first prototype, with what each version fixed and why
+```
+
+---
+
+## Configuration
+
+`config.yaml` is commented line by line. Personal settings go in `local.yaml` next to it. It overrides any key and is
+never overwritten by updates.
+
+### General settings
+
+| Key | Meaning |
+|---|---|
+| `contact_email` | Your address. APIs (Europe PMC, NCBI, Unpaywall) ask for one |
+| `years` | `[first, last]`, inclusive. For proceedings: the conference year |
+| `target_total` | `fetch` stops at this many accepted papers. Raise it and rerun to grow the corpus |
+| `seed` | Fixes the sampling order. The same seed gives the same papers |
+| `min_words` | Minimum body words (venues can override) |
+| `max_failures_before_drop` | A venue failing this many times with zero successes is skipped for the run |
+| `rules` | Eligibility word lists and patterns (see above). Venues can override with their own `rules:` |
+| `grobid` | `url`, `workers` (parallel requests), `timeout` |
+| `pdf` | `use_unpaywall`, `use_landing_page`, `blocked_hosts` (never download PDFs from these) |
+| `rate_limits` | Minimum seconds between requests to the same host |
+| `paths` | `work_dir` (cache, state, logs), `dataset_dir` (output), `books_dir` (volume PDFs) |
+
+### Venue settings
+
+```yaml
+venues:
+  npj_dm:                                   # the key used everywhere (folders, venue field)
+    name: npj Digital Medicine
+    listing: {source: europepmc, query: 'JOURNAL:"NPJ Digit Med"'}
+    year_rule: pub_year                     # pub_year | volume | volume_map
+    fulltext: [pmc]                         # fetchers to try, in order
+```
+
+| Key | Meaning |
+|---|---|
+| `listing` | `source` (a name from `sources/__init__.py`), plus that source's settings, e.g. `query` |
+| `year_rule` | `pub_year`: publication year. `volume`: the volume number is the year. `volume_map`: look the volume up in `volumes: {316: 2024, ...}`. Unlisted volumes are skipped, which separates conferences sharing one book series |
+| `fulltext` | Fetchers tried in order: `pmc`, `elsevier`, `open_pdf` (or your own) |
+| `volume_files` | Whole-volume PDFs for `books`: `doi_pattern`, `download_url`, `manual_url`, `file_name` |
+| `pdf_url_patterns` | URL templates for `open_pdf`, with `{doi}` or `{source_id}` |
+| `min_pages`, `min_words` | Length limits for this venue |
+| `rules` | Overrides of the global rules for this venue |
+| `enabled: false` | Keep the venue in the file but skip it |
+
+The config is checked when every command starts. A mistake stops the run with a message naming the venue and key,
+e.g. `venue 'iclr': unknown fulltext fetcher 'ftp'. Known: elsevier, open_pdf, pmc`.
+
+---
+
+## The venues in config.yaml
+
+| Venue | Listing | Full text | Nov 2026 result |
+|---|---|---|---:|
+| MIE (Medical Informatics Europe) | Europe PMC, SHTI volumes 270–336 | Whole proceedings volumes (`books`), then free repository copies | 2,489 |
+| BMC Medical Informatics and Decision Making | Europe PMC | PubMed Central XML | 2,419 |
+| npj Digital Medicine | Europe PMC | PubMed Central XML | 1,954 |
+| JMIR Medical Informatics | Europe PMC | PubMed Central XML | 1,446 |
+| MEDINFO | Europe PMC, SHTI volumes 290, 310, 329 | Whole proceedings volumes, then repository copies | 1,170 |
+| JAMIA Open | Europe PMC | PubMed Central XML | 807 |
+| JAMIA | Europe PMC | PubMed Central XML (open access subset only) | 513 |
+| The Lancet Digital Health | Europe PMC | PubMed Central XML, then the Elsevier API | 109 |
+| AMIA Annual Symposium | Europe PMC | *disabled*: not open access, no permitted route | – |
+
+MEDINFO and MIE are published in one book series (*Studies in Health Technology and Informatics*), so the volume
+number identifies the conference and its year. IOS Press blocks scripted per-paper downloads, but releases each
+volume as one open access PDF, so `books` cuts the volumes into papers. Each paper is located with the page range
+from its metadata and the DOI printed on its first page, and every cut is verified.
+
+---
+
+## Adding venues
+
+There are three levels, from no code to one small class. See **docs/adding_a_source.md** for worked examples.
+
+1. **Another journal that Europe PMC and PubMed Central cover: YAML only.** Copy a journal block and change the
+   key, name and `query` (an ISSN query such as `ISSN:"1234-5678"` also works). Run `enumerate` and `status`.
+2. **A site that serves PDFs at a predictable address: YAML only.** Use `fulltext: [open_pdf]` with a
+   `pdf_url_patterns` entry.
+3. **A new kind of source** (OpenReview, ACL Anthology, arXiv, a publisher API): write a listing source
+   (`sources/_template.py`) and, if needed, a fetcher (`fulltext/_template.py`), register each in one line, and add
+   an offline test. The pipeline, rules, state, export and provenance need no changes.
+   `tests/test_plugins.py` runs a fake ML conference through the whole pipeline this way.
+
+---
+
+## Better PDF text with GROBID
+
+Text from JATS XML (journals) is clean and keeps its section headings. Text from PDFs (MEDINFO/MIE) is extracted
+with PyMuPDF by default, which gives one block of text without headings and can include running page headers.
+**GROBID**, a free machine-learning tool for scientific PDFs, recovers the sections.
 
 ```bash
-docker run --rm --init -p 8070:8070 lfoppiano/grobid:0.8.2
+docker run --rm --init --ulimit core=0 -p 8070:8070 grobid/grobid:0.9.1-crf    # terminal 1: leave running
+python -m paper_corpus grobid-trial --n 12      # terminal 2: compare on 12 cached PDFs, changes nothing
+python -m paper_corpus reparse                  # re-extract every PDF paper with GROBID (parallel, resumable)
+python -m paper_corpus export
 ```
+When GROBID is running, `books` and `fetch` use it automatically. Full setup for Windows/WSL, and how to read the
+trial report: **docs/grobid_setup.md**.
 
-## Run
+---
 
-```bash
-python -m mi_corpus enumerate          # metadata only, a few minutes; prints eligible counts per venue
-python -m mi_corpus status             # check every venue found papers in every year
-python -m mi_corpus fetch --target 12  # smoke test: about 2 papers per venue
-python -m mi_corpus fetch              # full run to target_total (1000); safe to stop and rerun
-python -m mi_corpus export             # writes ./dataset
-```
-
-**Useful options:**
-- `fetch --retry-failed` re-queues papers that failed (for example, after you add Bright Data keys).
-- `python -m mi_corpus run` does all three steps.
-
-**Logs:** every run writes a chronological log to `work/logs/`. The console shows progress bars.
-
-**If a venue shows 0 records after `enumerate`:** change its `query` in `config.yaml` to an ISSN query:
-- `ISSN:"2589-7500"` (Lancet Digital Health)
-- `ISSN:"2398-6352"` (npj Digital Medicine)
-- `ISSN:"1527-974X"` (JAMIA)
-- `ISSN:"1942-597X"` (AMIA)
-
-Then run `enumerate` again. AMIA 2025 proceedings appear in PMC only months after the symposium, so AMIA may have only 2024 for now.
-
-## Output (`dataset/`, the folder to share)
+## Output
 
 ```
 dataset/
-  README.md            counts per venue × year, parsers used
-  papers.jsonl         one record per paper: metadata + abstract + sections + full_text + references
-  metadata.csv         metadata only (opens in Sheets/Excel)
-  text/<venue>/<paper_id>.md   readable full text, one file per paper
-  pdf_fallback/        only papers whose text could not be extracted
+  README.md                    counts per venue and year, parsers used (generated)
+  papers.jsonl                 one JSON record per paper  <- main file
+  metadata.csv                 metadata only (opens in Excel / Sheets)
+  text/<venue>/<paper_id>.md   readable full text
+  provenance/candidates.csv    EVERY candidate considered, with eligibility, status and reason
+  provenance/audit_sample.csv  a stratified sample for a hand check of the filters and text
+  pdf_fallback/                PDFs whose text could not be extracted (usually empty)
 ```
+`paper_id` is the DOI made filename-safe (`10.1038/s41746-024-01009-8` becomes `10_1038_s41746_024_01009_8`).
 
-`paper_id` is the DOI made filename-safe (e.g. `10_1038_s41746_025_01234_5`).
+Main fields of `papers.jsonl`:
 
-**Metadata fields:**
-- **Identifiers:** DOI, PMID, PMCID
-- **Venue and date:** venue, year, journal, volume, issue, pages, first publication date
-- **Paper details:** title, authors, article type, subjects, publication types, keywords, MeSH terms
-- **Access:** license, open access flag
-- **Other:** citation count (Europe PMC)
-- **Provenance:** source URL, retrieval method, parser, word count
+| Field | Description |
+|---|---|
+| `paper_id`, `doi`, `pmid`, `pmcid` | Identifiers |
+| `venue`, `venue_name`, `year` | Venue key and name; conference year (proceedings) or publication year (journals) |
+| `title`, `authors`, `journal`, `volume`, `issue`, `pages` | Bibliographic details |
+| `article_type`, `subjects`, `pub_types`, `keywords`, `mesh` | Classification from the publisher and PubMed |
+| `license`, `is_open_access`, `cited_by_count` | As reported by the source (citation count is a snapshot) |
+| `abstract` | Abstract text |
+| `sections` | `[{heading, level, text}]` in reading order |
+| `full_text` | Abstract plus all sections as one Markdown string (`## Heading` lines) |
+| `references` | Reference list as plain strings |
+| `n_words` | Body words (abstract excluded) |
+| `parser` | `jats`, `elsevier`, `grobid`, `pymupdf` or `pdf_only` |
+| `retrieved_via`, `source_url`, `retrieved_at` | Provenance: e.g. `ncbi_efetch`, `book:SHTI316.pdf`, `direct` |
 
-`work/` (state database, raw cache, logs) stays on your machine. It lets you re-parse without downloading again.
+`work/` (state database, raw cache, parsed JSON, logs) stays on the machine that ran the scraper. It allows
+re-parsing without downloading again, and holds one log file per command run.
 
-**Size:** about 1,000 papers is roughly 100 to 150 MB, which is small enough to upload the `dataset/` folder to the lab's shared Google Drive by hand. Name each upload with a version, e.g. `mi_corpus_v0.1_2026-11`.
+---
 
-**Licenses:** CC BY, CC BY-NC (IOS Press) and CC BY-NC-ND (Lancet) all allow lab research use. Keep the Drive folder lab-only. Do not publish the corpus.
+## Commands
 
-## Bright Data setup (about 5 minutes)
+| Command | Purpose |
+|---|---|
+| `enumerate` | List candidates and apply metadata rules. Safe to rerun: it refreshes metadata and never undoes download work |
+| `books [--download]` | Cut whole-volume PDFs into papers (not limited by `target_total`) |
+| `fetch [--target N] [--retry-failed]` | Download and parse until N papers are accepted |
+| `reparse [--workers N]` | Re-extract PDF papers with GROBID |
+| `grobid-trial [--n N] [--venue V]` | Compare GROBID and PyMuPDF on a sample; writes a report, changes nothing |
+| `export` | Write `dataset/` |
+| `status` | Counts per venue and year, and the most common exclusion and failure reasons |
+| `run` | `enumerate` + `books` + `fetch` + `export` |
 
-Menu names may differ slightly in the current control panel.
+All commands accept `--config path/to/config.yaml`. Each run writes a log to `work/logs/`.
 
-1. Log in at brightdata.com and open the control panel.
-2. **Create a Web Unlocker zone:** Proxies & Scraping → Add → **Web Unlocker API**. Name it `mi_corpus_unlocker` and create it. Leave "Premium domains" off unless the log shows failures on a premium site.
-3. **Create an API key:** Account settings → API keys → Add key. Copy it once; it is shown only at creation.
-4. **Make both available in WSL:**
-   ```bash
-   echo 'export BRIGHTDATA_API_KEY="paste-key-here"' >> ~/.bashrc
-   echo 'export BRIGHTDATA_ZONE="mi_corpus_unlocker"' >> ~/.bashrc
-   source ~/.bashrc
-   ```
-5. **Test it:**
-   ```bash
-   curl -s https://api.brightdata.com/request -H "Authorization: Bearer $BRIGHTDATA_API_KEY" \
-     -H "Content-Type: application/json" \
-     -d "{\"zone\":\"$BRIGHTDATA_ZONE\",\"url\":\"https://geo.brdtest.com/welcome.txt\",\"format\":\"raw\"}"
-   ```
-6. `fetch` then logs "Bright Data fallback enabled" and reports how many unlocker requests each run used. `brightdata.max_requests_per_run` in `config.yaml` caps the spend.
+---
 
-## Elsevier API key (for Lancet Digital Health, about 3 minutes)
+## Legal and ethical notes
 
-1. Go to dev.elsevier.com and click "I want an API Key". Register or sign in with a free Elsevier ID; your BGU email is fine.
-2. Create a key. For the label use e.g. `mi_corpus`, and for the website field `https://bgu.ac.il`. Accept the terms.
-3. Add the key in WSL:
-   ```bash
-   echo 'export ELSEVIER_API_KEY="paste-key-here"' >> ~/.bashrc && source ~/.bashrc
-   ```
-4. **Test it:** this should print an XML start tag, not an error.
-   ```bash
-   curl -s -H "X-ELS-APIKey: $ELSEVIER_API_KEY" \
-     "https://api.elsevier.com/content/article/doi/10.1016/S2589-7500(21)00078-9?httpAccept=text/xml" | head -c 300
-   ```
+- **Only open access full text, via routes that allow automated access:** official APIs (Europe PMC, NCBI
+  E-utilities, Unpaywall, Elsevier with a personal key) and open access PDFs. Paywalled papers are never collected.
+- **PubMed Central's and Europe PMC's websites are never scraped.** Their terms forbid bulk downloads outside the
+  APIs. They are listed in `pdf.blocked_hosts`.
+- **Requests are polite:** per-host rate limits, a contact email in every request, and back-off on 429/5xx.
+- **Bot-protected pages are skipped unless the paid Bright Data fallback is explicitly configured.** It was not used
+  for the November 2026 corpus.
+- **Papers keep their licenses**, mostly CC BY, CC BY-NC (IOS Press) and CC BY-NC-ND (Lancet). Use the corpus for
+  non-commercial research, keep it within the lab, and don't redistribute it publicly.
 
-Outside the BGU network, the key gives full text only for open access articles. That covers all of The Lancet Digital Health.
+---
 
 ## Tests
 
-`pip install pytest && python -m pytest tests` runs offline tests: parsing, filters, sampling, and an end-to-end run with faked network calls.
+```bash
+pip install pytest && python -m pytest
+```
+52 offline tests, with no network: every outside service is replaced by a fake. They cover:
+- parsers (JATS, Elsevier, PyMuPDF, GROBID)
+- eligibility rules and their order
+- config checking and the upgrade of v0.5 configs
+- fetcher behaviour: blocked hosts, source skipping, Elsevier refusal, Bright Data
+- full runs: balancing across venues, venue dropping, resuming, fallbacks
+- whole-volume splitting and repair
+- GROBID `reparse` and the trial report
+- a brand-new source and fetcher plugged in end to end
+
+Version 1.0 was also checked against the previous scraper (`mi_corpus` v0.5.3) on identical inputs. Every
+database row, parsed paper and export file came out the same. A `work/` folder from v0.5.3 can be used with v1.0
+directly.
+
+---
+
+## Known limitations
+
+- **AMIA is excluded:** free to read but not open access, so there is no permitted automated route.
+- **JAMIA is the open access subset only** (about a third of its research papers).
+- **The Lancet Digital Health has only its PubMed Central papers** (109) unless an Elsevier key with access is
+  available. A key used from a home network was refused (403).
+- **Until GROBID is run, MEDINFO/MIE text has no section headings** and may contain page headers.
+- **The eligibility filters have not been audited yet**; `provenance/audit_sample.csv` is set up for that. A few
+  reviews or opinion pieces may remain.
+- **Europe PMC indexing is uneven:** 2026 is partial, and JMIR Medical Informatics 2023 looks low in the index.
+- **Only one listing source (Europe PMC) is implemented.** ML and AI venues need new sources, which the plugin
+  structure is designed for.

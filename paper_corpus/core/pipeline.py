@@ -1,4 +1,13 @@
-"""Steps: enumerate (metadata) -> fetch (full text, until the target is met) -> export (dataset)."""
+"""The pipeline steps. Nothing here knows about a specific website: every venue-specific decision comes from
+config.yaml through the plugin registries (sources.REGISTRY, fulltext.REGISTRY, parsers).
+
+    enumerate_candidates   list every paper per venue, decide eligibility from metadata, set the queue order
+    fetch                  download + parse in queue order until the target is met (resumable)
+    process_paper          one paper: walk the venue's full-text chain, parse, apply the text rules
+    reparse                re-extract every PDF-based paper with GROBID (parallel requests)
+    export                 write the dataset/ folder from the accepted papers
+    status                 print counts per venue/year and the most common exclusion reasons
+"""
 
 import csv
 import hashlib
@@ -6,45 +15,36 @@ import json
 import logging
 import math
 import shutil
+import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from pathlib import Path
 
 from tqdm import tqdm
 
-import time
-
-from . import elsevier, europepmc, jats, ncbi, pdf  # noqa: E402
-from .filters import postfilter, prefilter, record_year
-from .http import Http
-from .state import State
+from .. import fulltext, parsers, sources
+from ..parsers import grobid
+from ..sources import SearchIncomplete
+from .records import meta_abstract
+from .rules import effective_rules, postfilter, prefilter, record_year
 from .util import paper_id_for
 
 log = logging.getLogger(__name__)
 
 
-class Ctx:
-    def __init__(self, cfg):
-        self.cfg = cfg
-        self.work = Path(cfg["paths"]["work_dir"])
-        self.out = Path(cfg["paths"]["dataset_dir"])
-        for sub in ("cache/xml", "cache/pdf", "cache/tei", "parsed", "logs"):
-            (self.work / sub).mkdir(parents=True, exist_ok=True)
-        self.state = State(self.work / "state.sqlite")
-        self.http = Http(cfg["contact_email"], cfg.get("rate_limits"),
-                         brightdata_max=(cfg.get("brightdata") or {}).get("max_requests_per_run", 3000))
-        self.years = tuple(cfg["years"])
-        self.venues = {k: v for k, v in cfg["venues"].items() if v.get("enabled", True)}
-
-
-# ---------------------------------------------------------------- enumerate
+# ================================================================= enumerate
 
 def _rank_key(seed, pid):
+    """A fixed pseudo-random sort key: the same seed and paper always give the same position."""
     return hashlib.sha1(f"{seed}:{pid}".encode()).hexdigest()
 
 
 def assign_ranks(ctx):
-    """Deterministic order per venue: shuffle by seed, then round-robin across years."""
+    """Set the download order within each venue: a seeded shuffle per year, then one year at a time in turn.
+
+    Example with 2020 = [A, B, C] and 2021 = [D, E] (already shuffled): A, D, B, E, C. A run stopped early is
+    still spread across years, and raising the target later only extends the same order.
+    """
     seed = ctx.cfg.get("seed", 13)
     ranks = {}
     for v in ctx.venues:
@@ -63,32 +63,35 @@ def assign_ranks(ctx):
 
 
 def enumerate_candidates(ctx):
-    cache = {}
+    """Step 1: store every candidate paper with its metadata and eligibility. Returns venues whose search was
+    incomplete (they are left untouched; rerun `enumerate` for them)."""
     incomplete = []
+    ctx.memo["listing_cache"] = {}   # sources may share results between venues within this pass only
     for key, v in ctx.venues.items():
-        y0, y1 = ctx.years
-        query = f"({v['query']}) AND (PUB_YEAR:[{y0} TO {y1 + 1}])"
-        if query not in cache:
-            try:
-                cache[query] = list(europepmc.search_all(ctx.http, query, desc=f"search {key}"))
-            except europepmc.SearchIncomplete as e:
-                incomplete.append(key)
-                log.error("%s: search INCOMPLETE (%s). Nothing changed for this venue; rerun `enumerate`.", key, e)
-                continue
-        new = kept = 0
-        for rec in cache[query]:
-            meta = europepmc.normalize(rec)
+        source = sources.REGISTRY[v["listing"]["source"]]
+        rules = effective_rules(ctx.cfg, v)
+        chain = fulltext.chain(v)
+        new = kept = seen = 0
+        try:
+            metas = list(source.search(ctx, key, v, ctx.years))
+        except SearchIncomplete as e:
+            incomplete.append(key)
+            log.error("%s: search INCOMPLETE (%s). Nothing changed for this venue; rerun `enumerate`.", key, e)
+            continue
+        for meta in metas:
+            seen += 1
             if v.get("year_rule") == "volume_map" and record_year(meta, v) is None:
-                continue  # another volume of the book series (other conferences)
+                continue  # another volume of a shared book series (another conference): not stored
             try:
-                pid = paper_id_for(meta["doi"], meta["pmid"], meta["pmcid"])
+                pid = paper_id_for(meta.get("doi"), meta.get("pmid"), meta.get("pmcid"),
+                                   meta.get("source_id"), v["listing"]["source"])
             except ValueError:
                 continue
-            ok, reason, year = prefilter(meta, v, ctx.years)
+            ok, reason, year = prefilter(meta, v, ctx.years, rules, chain)
             new += ctx.state.upsert_candidate(pid, key, year, meta, ok, reason)
             kept += ok
         ctx.state.commit()
-        log.info("%-10s %5d records, %5d eligible (%d new)", key, len(cache[query]), kept, new)
+        log.info("%-10s %5d records, %5d eligible (%d new)", key, seen, kept, new)
     assign_ranks(ctx)
     if incomplete:
         log.warning("Searches incomplete for: %s. Rerun `enumerate` (completed venues are kept).",
@@ -96,114 +99,69 @@ def enumerate_candidates(ctx):
     return incomplete
 
 
-# ---------------------------------------------------------------- fetch
+# ================================================================= one paper
 
-def _process(ctx, row, grobid_ok):
-    pid, venue = row["paper_id"], ctx.venues[row["venue"]]
+def process_paper(ctx, row, grobid_ok):
+    """Download and parse one paper. Returns (status, reason, parser, via, doc).
+
+    Walks the venue's `fulltext:` chain in order; the first fetcher that delivers wins. If every fetcher
+    misses, the paper fails with the last reason (e.g. no_fulltext_xml, elsevier_unauthorized_403, no_pdf:...).
+    """
+    venue = ctx.venues[row["venue"]]
     meta = json.loads(row["meta_json"])
-    keep = ctx.cfg.get("keep_raw_cache", True)
-    via, parser, doc = None, None, None
-
-    if venue["route"] == "pmc":
-        xml, via = None, None
-        if meta.get("pmcid") and meta.get("is_open_access"):
-            xml, via = ncbi.pmc_xml(ctx.http, meta["pmcid"], ctx.cfg["contact_email"]), "ncbi_efetch"
-            if xml is None:
-                xml, via = europepmc.fulltext_xml(ctx.http, meta["pmcid"]), "europepmc"
-        if xml is not None:
-            if keep:
-                (ctx.work / "cache/xml" / f"{pid}.xml").write_bytes(xml)
-            doc, parser = jats.parse_jats(xml), "jats"
-        elif venue.get("fallback") == "elsevier" and meta.get("doi"):
-            xml, why = elsevier.fetch(ctx.http, meta["doi"])
-            if xml is None:
-                return "failed", why, None, None, None
-            if keep:
-                (ctx.work / "cache/xml" / f"{pid}.elsevier.xml").write_bytes(xml)
-            doc, parser, via = elsevier.parse(xml), "elsevier", "elsevier_api"
-        else:
-            return "failed", "no_fulltext_xml", None, None, None
+    last = "no_fulltext_source"
+    for f in fulltext.chain(venue):
+        ok, why = f.can_try(meta, venue)
+        if not ok:
+            last = why
+            continue
+        got = f.fetch(ctx, meta, venue)
+        if isinstance(got, fulltext.Miss):
+            last = got.reason
+            continue
+        if got.kind == "pdf":
+            return process_pdf_bytes(ctx, row, got.content, grobid_ok, got.via, got.url)
+        doc, parser, suffix = parsers.parse_xml_kind(got.kind, got.content)
+        if ctx.cfg.get("keep_raw_cache", True):
+            (ctx.work / "cache/xml" / f"{row['paper_id']}.{suffix}").write_bytes(got.content)
         if doc is None:
-            return "failed", f"{parser}_parse_error", parser, via, None
-    else:
-        pdf_bytes, url, via = pdf.get_pdf(ctx.http, meta["doi"], ctx.cfg["contact_email"])
-        if pdf_bytes is None:
-            return "failed", f"no_pdf:{via}", None, None, None
-        return process_pdf_bytes(ctx, row, pdf_bytes, grobid_ok, via, url)
-
-    return _finalize(ctx, row, meta, venue, doc, parser, via)
+            return "failed", f"{parser}_parse_error", parser, got.via, None
+        doc["source_url"] = got.url
+        return finalize(ctx, row, meta, venue, doc, parser, got.via)
+    return "failed", last, None, None, None
 
 
-def doc_from_pdf(ctx, pid, pdf_bytes, grobid_ok):
-    """PDF bytes -> (doc, parser). GROBID first if running, then PyMuPDF; 'pdf_only' if both fail."""
-    keep = ctx.cfg.get("keep_raw_cache", True)
-    (ctx.work / "cache/pdf" / f"{pid}.pdf").write_bytes(pdf_bytes)   # always kept: reparse needs it
-    doc, parser = None, None
-    if grobid_ok:
-        tei = pdf.grobid_tei(ctx.http, ctx.cfg["grobid"]["url"], pdf_bytes)
-        if tei:
-            if keep:
-                (ctx.work / "cache/tei" / f"{pid}.tei.xml").write_bytes(tei)
-            doc, parser = pdf.parse_grobid_tei(tei), "grobid"
-    if not doc or not doc.get("sections"):
-        doc, parser = pdf.parse_pdf_pymupdf(pdf_bytes), "pymupdf"
-    if not doc or not doc.get("sections"):
-        doc, parser = {"sections": [], "references": [], "abstract": "", "title": ""}, "pdf_only"
-    return doc, parser
-
-
-def process_pdf_bytes(ctx, row, pdf_bytes, grobid_ok, via, url=None):
+def process_pdf_bytes(ctx, row, pdf_bytes, grobid_ok, via, url=None, tei=None):
+    """Parse a PDF (from a download, a volume split or the cache) and finish the paper."""
     meta = json.loads(row["meta_json"])
-    doc, parser = doc_from_pdf(ctx, row["paper_id"], pdf_bytes, grobid_ok)
+    doc, parser = parsers.pdf_to_doc(ctx, row["paper_id"], pdf_bytes, grobid_ok, tei=tei)
     doc["source_url"] = url
-    return _finalize(ctx, row, meta, ctx.venues[row["venue"]], doc, parser, via)
+    return finalize(ctx, row, meta, ctx.venues[row["venue"]], doc, parser, via)
 
 
-def _finalize(ctx, row, meta, venue, doc, parser, via):
+def finalize(ctx, row, meta, venue, doc, parser, via):
+    """Build the standard record, apply the text rules, save work/parsed/<pid>.json. Returns the 5-tuple."""
     pid = row["paper_id"]
-    doc = _assemble(pid, row["venue"], row["year"], meta, venue, doc, parser, via)
+    doc = assemble(pid, row["venue"], row["year"], meta, venue, doc, parser, via)
     if parser == "pdf_only":
         doc["pdf_path"] = f"pdf_fallback/{pid}.pdf"
         ok, reason = True, ""
     else:
-        ok, reason = postfilter(doc, venue.get("min_words", ctx.cfg.get("min_words", 800)))
-    status = "accepted" if ok else "rejected"
+        ok, reason = postfilter(doc, ctx.min_words(venue), effective_rules(ctx.cfg, venue))
     (ctx.work / "parsed" / f"{pid}.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-    return status, reason, parser, via, doc
+    return ("accepted" if ok else "rejected"), reason, parser, via, doc
 
 
-def grobid_status(ctx):
-    grobid_url = (ctx.cfg.get("grobid") or {}).get("url")
-    ok = bool(grobid_url) and pdf.grobid_alive(ctx.http, grobid_url)
-    log.info("GROBID %s", "available" if ok else "not running -> PDFs parsed with PyMuPDF")
-    return ok
+def assemble(pid, venue_key, year, meta, venue, doc, parser, via):
+    """Merge listing metadata (META) and parsed text (DOC) into the exported record.
 
-
-def reparse(ctx):
-    """Re-extract every PDF-based paper with GROBID (needs a running GROBID server)."""
-    if not grobid_status(ctx):
-        log.error("Start GROBID first (see README), then rerun `reparse`.")
-        return
-    rows = ctx.state.db.execute(
-        "SELECT * FROM candidates WHERE parser IN ('pymupdf','pdf_only') AND status IN ('accepted','rejected')"
-    ).fetchall()
-    changed = Counter()
-    for row in tqdm(rows, desc="reparse", unit="paper"):
-        path = ctx.work / "cache/pdf" / f"{row['paper_id']}.pdf"
-        if not path.exists():
-            changed["no_cached_pdf"] += 1
-            continue
-        status, reason, parser, via, _ = process_pdf_bytes(ctx, row, path.read_bytes(), True, row["via"])
-        ctx.state.set_status(row["paper_id"], status, reason, parser, row["via"])
-        changed[f"{row['status']}->{status} ({parser})"] += 1
-    log.info("Reparse results: %s", dict(changed))
-
-
-def _assemble(pid, venue_key, year, meta, venue, doc, parser, via):
+    full_text = "## Abstract" + abstract + every section as "## Heading" + text. n_words counts the body only
+    (abstract excluded); it is what min_words is compared with.
+    """
     sections = doc.get("sections") or []
     body = "\n\n".join((f"## {s['heading']}\n\n{s['text']}" if s["heading"] else s["text"]).strip()
                        for s in sections if s["text"] or s["heading"])
-    abstract = doc.get("abstract") or meta.get("abstract_epmc") or ""
+    abstract = doc.get("abstract") or meta_abstract(meta)
     full = f"## Abstract\n\n{abstract}\n\n{body}".strip() if abstract else body
     return {
         "paper_id": pid,
@@ -230,11 +188,27 @@ def _assemble(pid, venue_key, year, meta, venue, doc, parser, via):
     }
 
 
+# ================================================================= fetch
+
+def grobid_status(ctx):
+    """Is a GROBID server reachable at grobid.url? Logs the answer."""
+    ok = grobid.alive((ctx.cfg.get("grobid") or {}).get("url"))
+    log.info("GROBID %s", "available" if ok else "not running -> PDFs parsed with PyMuPDF")
+    return ok
+
+
 def fetch(ctx, target=None):
+    """Step 2: download papers in queue order until `target` are accepted (default: target_total).
+
+    Balancing ("water-filling"): each round, every open venue may fill up to the same level,
+        level = ceil((target - accepted in closed venues) / number of open venues),
+    so a small venue that runs out hands its share to the others. A venue is closed when it has no pending
+    papers left (exhausted) or after max_failures_before_drop failures with zero successes (dropped).
+    Any unexpected error on one paper is recorded as failed and the run goes on.
+    """
     target = int(target or ctx.cfg["target_total"])
     grobid_ok = grobid_status(ctx)
     log.info("Bright Data fallback %s", "enabled" if ctx.http.unlocker_enabled else "disabled (no env vars)")
-
     venues = list(ctx.venues)
     acc = {v: ctx.state.count(v, "accepted") for v in venues}
     fails = Counter()
@@ -261,7 +235,7 @@ def fetch(ctx, target=None):
                 continue
             t0 = time.monotonic()
             try:
-                status, reason, parser, via, _ = _process(ctx, row, grobid_ok)
+                status, reason, parser, via, _ = process_paper(ctx, row, grobid_ok)
             except Exception as e:  # keep the run alive; record and move on
                 log.exception("Error processing %s", row["paper_id"])
                 status, reason, parser, via = "failed", f"exception:{type(e).__name__}", None, None
@@ -277,26 +251,87 @@ def fetch(ctx, target=None):
                     dropped.add(v)
                     log.warning("Dropping %s for this run: %d failures, 0 successes (see log for reasons)",
                                 v, fails[v])
-        # (if nothing progressed, the venues hit by `exhausted`/`dropped` change `level` next loop;
-        #  the level arithmetic guarantees termination)
     bar.close()
     log.info("Accepted per venue: %s", dict(acc))
     log.info("Bright Data unlocker requests this run: %d", ctx.http.unlocker_calls)
 
 
-# ---------------------------------------------------------------- export
+# ================================================================= reparse
+
+def reparse(ctx, workers=None, only_ids=None):
+    """Re-extract every PDF-based paper (parser pymupdf or pdf_only) with GROBID, from the cached PDFs.
+
+    Needs a running GROBID server. GROBID requests run in parallel (`grobid.workers`, default 4); parsing and
+    database writes stay in the main thread. Papers can change status (e.g. accepted -> rejected if GROBID
+    finds fewer body words than min_words); the log summarises every change. Returns that summary.
+    """
+    if not grobid_status(ctx):
+        log.error("Start GROBID first (see docs/grobid_setup.md), then rerun `reparse`.")
+        return None
+    gcfg = ctx.cfg.get("grobid") or {}
+    workers = int(workers or gcfg.get("workers", 4))
+    rows = ctx.state.db.execute(
+        "SELECT * FROM candidates WHERE parser IN ('pymupdf','pdf_only') AND status IN ('accepted','rejected')"
+    ).fetchall()
+    if only_ids:
+        rows = [r for r in rows if r["paper_id"] in set(only_ids)]
+    changed = Counter()
+    todo = []
+    for r in rows:
+        path = ctx.work / "cache/pdf" / f"{r['paper_id']}.pdf"
+        if path.exists():
+            todo.append((r, path))
+        else:
+            changed["no_cached_pdf"] += 1
+    url, timeout = gcfg["url"], int(gcfg.get("timeout", 180))
+
+    def ask_grobid(path):            # runs in a worker thread; reads the PDF only when its turn comes
+        return grobid.process(url, path.read_bytes(), timeout)
+
+    ex = ThreadPoolExecutor(max_workers=workers)
+    try:
+        futs = {ex.submit(ask_grobid, path): (r, path) for r, path in todo}
+        for fut in tqdm(as_completed(futs), total=len(futs), desc="reparse", unit="paper"):
+            r, path = futs[fut]
+            tei = fut.result()
+            if not tei:
+                changed["grobid_failed_kept_as_is"] += 1
+                continue
+            old = ctx.work / "parsed" / f"{r['paper_id']}.json"
+            url_before = json.loads(old.read_text(encoding="utf-8")).get("source_url") if old.exists() else None
+            status, reason, parser, _, _ = process_pdf_bytes(ctx, r, path.read_bytes(), True, r["via"],
+                                                            url_before, tei=tei)
+            ctx.state.set_status(r["paper_id"], status, reason, parser, r["via"])
+            changed[f"{r['status']}->{status} ({parser})"] += 1
+    except KeyboardInterrupt:
+        log.warning("Stopped. Papers finished so far are saved; run `reparse` again to continue.")
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise
+    finally:
+        ex.shutdown(wait=True)
+    log.info("Reparse results: %s", dict(changed))
+    return changed
+
+
+# ================================================================= export
 
 META_COLS = ["paper_id", "venue", "venue_name", "year", "doi", "pmid", "pmcid", "title", "authors", "journal",
              "volume", "issue", "pages", "first_publication_date", "article_type", "subjects", "pub_types",
              "keywords", "mesh", "license", "is_open_access", "cited_by_count", "source_url", "retrieved_via",
              "parser", "retrieved_at", "n_words", "n_references", "text_path"]
+PROV_COLS = ["paper_id", "venue", "year", "doi", "pmid", "pmcid", "title", "eligible", "prefilter_reason",
+             "status", "reason", "parser", "via", "updated_at"]
+AUDIT_COLS = ["paper_id", "venue", "year", "title", "doi", "text_path",
+              "is_original_research (y/n)", "text_clean (y/n)", "notes"]
 
 
 def _join(items):
+    """List -> 'a; b; c' for CSV cells (empty entries skipped)."""
     return "; ".join(str(x) for x in (items or []) if x)
 
 
 def _md(doc):
+    """The readable Markdown file for one paper: title, venue, IDs, authors, full text, references."""
     head = [f"# {doc['title']}", "",
             f"*{doc['venue_name']} {doc['year']}*  ",
             f"DOI: {doc.get('doi') or '-'} | PMID: {doc.get('pmid') or '-'} | PMCID: {doc.get('pmcid') or '-'}  ",
@@ -307,11 +342,11 @@ def _md(doc):
 
 
 def export(ctx):
+    """Step 3: write dataset/ from the accepted papers' parsed JSON (work/parsed/). Safe to rerun any time."""
     out = ctx.out
     out.mkdir(parents=True, exist_ok=True)
     rows = ctx.state.rows("accepted")
-    counts = Counter()
-    parsers = Counter()
+    counts, parsers_used = Counter(), Counter()
     with open(out / "papers.jsonl", "w", encoding="utf-8") as fj, \
             open(out / "metadata.csv", "w", encoding="utf-8", newline="") as fc:
         w = csv.DictWriter(fc, fieldnames=META_COLS, extrasaction="ignore")
@@ -335,20 +370,15 @@ def export(ctx):
                 flat[k] = _join(doc.get(k))
             w.writerow(flat)
             counts[(doc["venue"], doc["year"])] += 1
-            parsers[doc["parser"]] += 1
+            parsers_used[doc["parser"]] += 1
     _write_provenance(ctx, rows)
-    _write_card(ctx, counts, parsers)
+    _write_card(ctx, counts, parsers_used)
     log.info("Exported %d papers to %s", sum(counts.values()), out.resolve())
 
 
-PROV_COLS = ["paper_id", "venue", "year", "doi", "pmid", "pmcid", "title", "eligible", "prefilter_reason",
-             "status", "reason", "parser", "via", "updated_at"]
-AUDIT_COLS = ["paper_id", "venue", "year", "title", "doi", "text_path",
-              "is_original_research (y/n)", "text_clean (y/n)", "notes"]
-
-
 def _write_provenance(ctx, accepted_rows, audit_n=30):
-    """Every candidate with its fate (how each paper was selected), plus a hand-audit sample."""
+    """provenance/candidates.csv: every candidate and its fate. audit_sample.csv: papers for a hand check,
+    taken round-robin over venues in a seeded order."""
     pdir = ctx.out / "provenance"
     pdir.mkdir(exist_ok=True)
     with open(pdir / "candidates.csv", "w", encoding="utf-8", newline="") as f:
@@ -356,7 +386,7 @@ def _write_provenance(ctx, accepted_rows, audit_n=30):
         w.writerow(PROV_COLS)
         for r in ctx.state.db.execute(f"SELECT {', '.join(PROV_COLS)} FROM candidates ORDER BY venue, year"):
             w.writerow(list(r))
-    # stratified audit sample: round-robin over venues, seeded order
+    audit_n = int(ctx.cfg.get("audit_sample_size", audit_n))
     seed = ctx.cfg.get("seed", 13)
     by_v = defaultdict(list)
     for r in accepted_rows:
@@ -375,11 +405,13 @@ def _write_provenance(ctx, accepted_rows, audit_n=30):
                         f"text/{r['venue']}/{r['paper_id']}.md", "", "", ""])
 
 
-def _write_card(ctx, counts, parsers):
+def _write_card(ctx, counts, parsers_used):
+    """dataset/README.md: counts per venue and year, parsers used, file list."""
+    corpus = ctx.cfg.get("corpus") or {}
     years = sorted({y for _, y in counts})
-    lines = ["# Medical informatics paper corpus", "",
-             f"Built {datetime.now():%Y-%m-%d} with mi_corpus. Original research only (no reviews, "
-             f"editorials, comments), {ctx.years[0]}–{ctx.years[1]}.", "",
+    lines = [f"# {corpus.get('name', 'Paper corpus')}", "",
+             f"Built {datetime.now():%Y-%m-%d} with paper_corpus, {ctx.years[0]}–{ctx.years[1]}. "
+             + corpus.get("description", ""), "",
              "Text only: figures, tables and display formulas are removed. "
              "Licenses vary per paper (see `license`); for lab research use, do not redistribute publicly.", "",
              "| venue | " + " | ".join(map(str, years)) + " | total |",
@@ -387,20 +419,23 @@ def _write_card(ctx, counts, parsers):
     for v in ctx.venues:
         row = [counts.get((v, y), 0) for y in years]
         lines.append(f"| {v} | " + " | ".join(map(str, row)) + f" | {sum(row)} |")
-    lines += ["", "Parsers: " + ", ".join(f"{k}={n}" for k, n in parsers.items()), "",
+    lines += ["", "Parsers: " + ", ".join(f"{k}={n}" for k, n in parsers_used.items()), "",
               "## Files", "- `papers.jsonl`: one JSON record per paper (metadata, abstract, sections, full_text, references)",
               "- `metadata.csv`: metadata only, one row per paper",
               "- `text/<venue>/<paper_id>.md`: readable full text",
               "- `pdf_fallback/`: PDFs only for papers whose text could not be extracted",
               "- `provenance/candidates.csv`: every paper considered, with why it was kept, excluded or failed",
-              "- `provenance/audit_sample.csv`: 30 papers across venues for a hand check of the filters and text", ""]
+              "- `provenance/audit_sample.csv`: papers across venues for a hand check of the filters and text", ""]
     (ctx.out / "README.md").write_text("\n".join(lines), encoding="utf-8")
 
 
+# ================================================================= status
+
 def status(ctx):
-    print(f"{'venue':<10} {'year':>5} {'found':>6} {'eligible':>8} {'accepted':>8} {'rejected':>8} {'failed':>7}")
+    """Print found / eligible / accepted / rejected / failed per venue and year, plus the top reasons."""
+    print(f"{'venue':<12} {'year':>5} {'found':>6} {'eligible':>8} {'accepted':>8} {'rejected':>8} {'failed':>7}")
     for r in ctx.state.summary():
-        print(f"{r['venue']:<10} {str(r['year']):>5} {r['found']:>6} {r['eligible'] or 0:>8} "
+        print(f"{r['venue']:<12} {str(r['year']):>5} {r['found']:>6} {r['eligible'] or 0:>8} "
               f"{r['accepted'] or 0:>8} {r['rejected'] or 0:>8} {r['failed'] or 0:>7}")
     print(f"\nTotal accepted: {ctx.state.count(status='accepted')}")
     y0, y1 = ctx.years
@@ -410,11 +445,11 @@ def status(ctx):
     if pre:
         print("\nExcluded before download (metadata rules):")
         for r in pre:
-            print(f"  {r['venue']:<10} {r['n']:>5}  {r['prefilter_reason']}")
+            print(f"  {r['venue']:<12} {r['n']:>5}  {r['prefilter_reason']}")
     reasons = ctx.state.db.execute(
         "SELECT venue, status, reason, COUNT(*) n FROM candidates WHERE status IN ('rejected','failed')"
         " GROUP BY venue, status, reason ORDER BY n DESC LIMIT 25").fetchall()
     if reasons:
         print("\nTop rejection/failure reasons:")
         for r in reasons:
-            print(f"  {r['venue']:<10} {r['status']:<8} {r['n']:>5}  {r['reason']}")
+            print(f"  {r['venue']:<12} {r['status']:<8} {r['n']:>5}  {r['reason']}")

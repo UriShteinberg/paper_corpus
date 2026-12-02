@@ -1,52 +1,18 @@
-"""Elsevier Article Retrieval API (used for The Lancet Digital Health papers not yet in PMC).
-Needs a free personal key from dev.elsevier.com in the ELSEVIER_API_KEY environment variable.
-Without institutional entitlement, the API returns full text only for open access articles,
-which is all of The Lancet Digital Health."""
+"""Parse Elsevier's full-text XML (from the Elsevier Article Retrieval API) into a DOC.
 
-import logging
-import os
+Elsevier uses its own tags (<ce:section>, <ce:para>, <ce:abstract-sec>...), but the result has the same shape
+as the JATS parser's. The document subtype ('fla' = full-length article) is mapped to a JATS-style
+article_type so the same postfilter rules apply.
+"""
 
+from ..core.util import norm, parse_xml, remove_keep_tail, text_of
 from .jats import SKIP_ABSTRACT_TYPES
-from .util import norm, parse_xml, remove_keep_tail, text_of
 
-log = logging.getLogger(__name__)
-API = "https://api.elsevier.com/content/article/doi/{doi}"
 DROP = {"figure", "table", "display", "float-anchor", "e-component", "label", "formula",
         "inline-figure", "link"}
-# Elsevier document subtypes -> JATS-style article types used by filters.postfilter
 SUBTYPES = {"fla": "research-article", "sco": "brief-report", "rev": "review-article", "edi": "editorial",
             "cor": "letter", "dis": "discussion", "err": "correction", "abs": "abstract", "ann": "announcement",
             "ssu": "other", "pnt": "other", "con": "other", "crp": "case-report", "brv": "book-review"}
-
-
-def api_key():
-    return os.environ.get("ELSEVIER_API_KEY")
-
-
-_refused = {}   # set after the first auth refusal: later calls in the same run fail instantly
-
-
-def fetch(http, doi):
-    """Return (xml_bytes, reason)."""
-    key = api_key()
-    if not key:
-        return None, "no_elsevier_api_key"
-    if _refused:
-        return None, _refused["reason"]
-    r = http.get(API.format(doi=doi), params={"httpAccept": "text/xml"},
-                 headers={"X-ELS-APIKey": key, "Accept": "text/xml"}, retries=2)
-    if r is None:
-        return None, "elsevier_request_failed"
-    if r.status_code in (401, 403):
-        _refused["reason"] = f"elsevier_unauthorized_{r.status_code}"
-        log.warning("Elsevier API refused the key (%d); skipping Elsevier for the rest of this run",
-                    r.status_code)
-        return None, _refused["reason"]
-    if not r.ok:
-        return None, f"elsevier_http_{r.status_code}"
-    if b"originalText" not in r.content:
-        return None, "elsevier_no_fulltext"
-    return r.content, ""
 
 
 def _blocks(sec):
@@ -67,21 +33,22 @@ def _blocks(sec):
 
 
 def _walk(sec, level, sections):
-    entry = {"heading": text_of(sec.find("section-title")), "level": level, "text": "\n\n".join(_blocks(sec))}
-    sections.append(entry)
+    sections.append({"heading": text_of(sec.find("section-title")), "level": level,
+                     "text": "\n\n".join(_blocks(sec))})
     for child in sec:
         if isinstance(child.tag, str) and child.tag == "section":
             _walk(child, level + 1, sections)
 
 
 def parse(xml_bytes):
+    """Elsevier XML bytes -> DOC, or None if unreadable."""
     root = parse_xml(xml_bytes)
     if root is None:
         return None
     for bad in [e for e in root.iter() if isinstance(e.tag, str) and e.tag in DROP]:
         remove_keep_tail(bad)
     doc = {"title": text_of(root.find(".//coredata/title")), "abstract": "", "keywords": [],
-           "sections": [], "references": [], "article_type": None, "subjects": []}
+           "sections": [], "references": [], "article_type": None, "subjects": [], "license_url": None}
     parts = []
     for ab in root.iter("abstract"):
         cls = (ab.get("class") or "").lower()

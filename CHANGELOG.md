@@ -1,0 +1,74 @@
+# Changelog
+
+Each version fixed a real problem met while building the November 2026 corpus. The reasons are kept here because
+they explain most design decisions in the code.
+
+## v1.0.0 (December 2026): `paper_corpus`, the general version
+- **Venue-independent structure:**
+  - Listing sources (`sources/`), full-text fetchers (`fulltext/`) and parsers (`parsers/`) are plugins chosen
+    per venue in `config.yaml`.
+  - The pipeline no longer contains any venue- or site-specific code.
+- **Config-driven rules:** the eligibility word lists and patterns moved from code into the `rules:` section, with
+  per-venue overrides.
+- **Configurable proceedings routes:**
+  - The whole-volume splitter (`books`) works for any series configured with `volume_files` (DOI pattern,
+    download URL, file name).
+  - PDF URL patterns are per venue (`pdf_url_patterns`).
+- **Config checking:** every venue is checked at start-up, with readable error messages. Old v0.5 venue blocks
+  (`query`/`route`/`fallback`) are upgraded automatically.
+- **GROBID:**
+  - New `grobid-trial` command compares GROBID with PyMuPDF on cached PDFs and writes a report.
+  - `reparse` sends PDFs to GROBID in parallel (`grobid.workers`), keeps each paper's source URL, and can be
+    stopped with Ctrl+C and resumed.
+- **Generic IDs:** papers without a DOI, PMCID or PMID can use the listing source's own ID (`source_id`), which
+  ML venues need.
+- **Per-run memory** (refused API keys, failing PDF sources, search cache) lives in `ctx.memo` instead of module
+  globals.
+- **Compatibility:**
+  - Same state database, parsed records and export format as mi_corpus v0.5.3.
+  - Verified on identical inputs: every row, parsed paper and export file matches.
+  - An existing `work/` folder can be used directly.
+
+## mi_corpus v0.5.3 (25 Nov 2026)
+- `books`: each volume PDF first identifies its own volume and only cuts papers of that volume. Wrong matches from
+  v0.5.2 are undone (status `failed`, reason `book_mismatch_reset`).
+- The title check ignores common words. This fixed papers from another volume matched through generic title words.
+
+## mi_corpus v0.5.2 (25 Nov 2026)
+- A search that returns all its pages, but up to 3% fewer records than Europe PMC announced, counts as complete.
+  Europe PMC's announced totals run slightly high.
+
+## mi_corpus v0.5.1 (25 Nov 2026)
+- **Europe PMC search:**
+  - Pages of 500 records, up to 3 minutes each, 3 retries per page.
+  - An incomplete search now stops that venue with a clear error and keeps its earlier data.
+- A partial result is never saved as complete again. One had silently dropped npj Digital Medicine 2020–2023.
+
+## mi_corpus v0.5 (25 Nov 2026): scale-up to 10,000
+- **Scope:** years 2020–2026. New open access venues: JAMIA Open, JMIR Medical Informatics, BMC Medical
+  Informatics and Decision Making. MEDINFO/MIE 2-page short papers included.
+- **Whole-volume route for MEDINFO/MIE (`books`),** because IOS Press blocks per-paper downloads by scripts.
+- **GROBID `reparse`** added.
+- **Personal settings in `local.yaml`,** so updates never overwrite them.
+- **PMC and Europe PMC websites blocked as PDF sources,** because their terms forbid it.
+- **Provenance export** (`candidates.csv`, `audit_sample.csv`).
+
+## mi_corpus v0.4
+- Only open access PMC papers are queued. JAMIA's other papers always failed, slowly.
+- NCBI efetch became the main full-text route (much faster than Europe PMC); Europe PMC is the backup.
+- After the first Elsevier refusal, Elsevier is skipped for the rest of the run.
+
+## mi_corpus v0.3
+- A PDF source that answers 5 times in a row without a PDF is skipped for the rest of the run. Papers without an
+  open copy now fail in about a second instead of tens of seconds.
+
+## mi_corpus v0.2 (after the first smoke test)
+- **AMIA disabled:** not in PMC's open access subset, and PMC forbids bulk downloads from its website.
+- **Elsevier API fallback** for The Lancet Digital Health.
+- **Faster failures:**
+  - 10 s connect and 30 s read timeouts.
+  - Hosts that block 3 times in a row are skipped.
+- **Narrower review-title rule:** "Retrospective review of..." and chart reviews are research, not reviews.
+
+## mi_corpus v0.1 (21 Nov 2026)
+- First version: 6 venues, 2024–2026, 1,000 papers.

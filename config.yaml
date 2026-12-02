@@ -1,97 +1,155 @@
-# mi_corpus configuration (v0.5)
-# Put your own settings in local.yaml next to this file (it overrides anything here and is never
-# replaced by updates). At minimum:   contact_email: "you@post.bgu.ac.il"
+# paper_corpus configuration (v1.0)
+#
+# This file reproduces the medical informatics corpus built in November 2026 (10,907 papers, 2020-2026).
+# Put personal settings in local.yaml next to this file; it overrides anything here and is never shipped:
+#     echo 'contact_email: "you@post.bgu.ac.il"' > local.yaml
+#
+# Sections:  general settings -> rules (what counts as original research) -> venues (what to collect, from where)
 
-contact_email: "your.name@post.bgu.ac.il"   # sent to Europe PMC / Unpaywall / NCBI as polite identification
+contact_email: "your.name@post.bgu.ac.il"   # sent to Europe PMC / NCBI / Unpaywall as polite identification
 
-years: [2020, 2026]        # inclusive range (conference volume year for proceedings)
-target_total: 10000        # papers to collect; raise later and re-run `fetch` to grow the corpus
-seed: 13                   # fixes the random sampling order (same seed = same papers)
-min_words: 800             # body text shorter than this is rejected (posters, abstract-only items)
+corpus:                    # used in the dataset's README.md
+  name: Medical informatics paper corpus
+  description: Original research only (no reviews, editorials, comments).
+
+years: [2020, 2026]        # inclusive (for proceedings: the conference year)
+target_total: 10000        # `fetch` stops at this many accepted papers; raise it and rerun to grow the corpus
+seed: 13                   # fixes the sampling order (same seed = same papers)
+min_words: 800             # body text shorter than this is rejected (venues can override)
 max_failures_before_drop: 25   # a venue with this many failures and 0 successes is dropped for the run
+audit_sample_size: 30      # papers in provenance/audit_sample.csv for the hand check
+keep_raw_cache: true       # keep downloaded XML/PDF/TEI under work/cache so re-parsing needs no re-download
 
 paths:
-  work_dir: ./work         # state db, raw cache, parsed json, logs (not shared)
-  dataset_dir: ./dataset   # the deliverable (upload this folder to Google Drive)
-  books_dir: ./books       # MEDINFO/MIE whole-volume PDFs (SHTI<volume>.pdf)
+  work_dir: ./work         # state database, cache, parsed JSON, logs (stays on your machine)
+  dataset_dir: ./dataset   # the deliverable written by `export`
+  books_dir: ./books       # whole proceedings volumes for the `books` step
 
-keep_raw_cache: true       # keep downloaded XML/PDF under work/cache so re-parsing needs no re-download
+grobid:                    # optional, see docs/grobid_setup.md. If not running, PDFs are read with PyMuPDF.
+  url: http://localhost:8070
+  workers: 4               # parallel GROBID requests in `reparse` and `grobid-trial`
+  timeout: 180             # seconds per PDF
 
-grobid:
-  url: http://localhost:8070   # optional; if not running, PDFs are parsed with PyMuPDF instead
+brightdata:                # optional paid fallback for bot-protected pages; keys come from environment variables
+  max_requests_per_run: 3000   # BRIGHTDATA_API_KEY and BRIGHTDATA_ZONE
 
-brightdata:
-  # Read from environment variables BRIGHTDATA_API_KEY and BRIGHTDATA_ZONE.
-  # Used only when a public page blocks a normal request (e.g. bot protection on the publisher site).
-  max_requests_per_run: 3000
+pdf:                       # how open PDFs are found (fetcher open_pdf)
+  use_unpaywall: true
+  use_landing_page: true
+  blocked_hosts:           # never download PDFs from these websites (their terms forbid it)
+    - pmc.ncbi.nlm.nih.gov
+    - www.ncbi.nlm.nih.gov
+    - ncbi.nlm.nih.gov
+    - europepmc.org
+    - www.europepmc.org
 
-rate_limits:               # minimum seconds between requests to the same host
+rate_limits:               # minimum seconds between two requests to the same host
   default: 0.5
   www.ebi.ac.uk: 0.2
   api.unpaywall.org: 0.2
   api.elsevier.com: 0.2
   eutils.ncbi.nlm.nih.gov: 0.34   # NCBI allows 3 requests/second without an API key
 
-# Venues. `query` is Europe PMC search syntax. Year rule:
-#   pub_year   -> publication year (journals)
-#   volume     -> volume number is the symposium year (AMIA)
-#   volume_map -> explicit Studies in Health Technology and Informatics volume -> year
-# `route`: pmc = full text XML from Europe PMC (needs a PMCID); pdf = open PDF via DOI.
+# ----------------------------------------------------------------------------------------------- rules
+# Eligibility: what counts as original research. Checked in this order, first match wins (see core/rules.py):
+#   year -> exclude_pub_types -> title_deny -> require_abstract -> full text obtainable -> pages
+# and after download: exclude_article_types -> subject_deny -> title_deny -> min_words.
+# A venue can override any of these with its own `rules:` block.
+rules:
+  exclude_pub_types: [review, systematic review, meta-analysis, scoping review, editorial, comment, letter,
+                      news, published erratum, retraction of publication, retracted publication,
+                      expression of concern, preprint, biography, interview, guideline, practice guideline,
+                      congress, introductory journal article]
+  exclude_article_types: [review-article, systematic-review, editorial, letter, correction, retraction, news,
+                          article-commentary, commentary, book-review, reply, obituary, announcement,
+                          meeting-report, product-review, abstract, discussion, addendum, expression-of-concern,
+                          introduction, in-brief, calendar, other]
+  subject_deny: '\b(review|perspective|viewpoint|comment|commentary|editorial|correspondence|health policy|policy|tutorial|opinion|news|erratum|correction|(?<!research )letter|essay|obituary|series|debate)\b'
+  title_deny: '\b(systematic review|scoping review|literature review|narrative review|umbrella review|rapid review|integrative review|critical review|mapping review|state[- ]of[- ]the[- ]art review|review of reviews|overview of reviews|meta-analys[ie]s)\b|:\s*an? (brief |comprehensive |critical |narrative )?review\b|^an? (brief |comprehensive |critical |narrative )?review of\b'
+  require_abstract: true
+
+# ----------------------------------------------------------------------------------------------- venues
+# Each venue says:
+#   listing:   where the list of papers comes from (source + its settings)
+#   year_rule: pub_year | volume | volume_map (+ volumes: {volume: year})
+#   fulltext:  fetchers to try in order: pmc (PubMed Central XML), elsevier (Elsevier API), open_pdf (free PDFs)
+#   optional:  volume_files (whole-volume PDFs for `books`), pdf_url_patterns, min_pages, min_words,
+#              rules (overrides), enabled: false
 venues:
+
+  # --- Proceedings in "Studies in Health Technology and Informatics" (IOS Press). One book series holds many
+  # --- conferences, so the volume number decides the conference and its year. Text comes from whole-volume
+  # --- PDFs (`books`), with free repository copies (open_pdf) for anything the books don't cover.
   medinfo:
     name: MEDINFO
-    query: 'JOURNAL:"Stud Health Technol Inform"'
+    listing: &shti_listing {source: europepmc, query: 'JOURNAL:"Stud Health Technol Inform"'}
     year_rule: volume_map
-    volumes: {290: 2021, 310: 2023, 329: 2025}   # biennial; MEDINFO 2019 (vol 264) is before 2020
-    route: pdf
-    min_pages: 2                     # includes 2-page short papers (full papers are ~5 pages)
-    min_words: 300                   # short papers are ~600-900 words
+    volumes: {290: 2021, 310: 2023, 329: 2025}     # biennial; MEDINFO 2019 (vol 264) is before 2020
+    fulltext: [open_pdf]
+    volume_files: &shti_volumes
+      doi_pattern: '10\.3233/\s*(SHTI\s*\d{6})'
+      download_url: 'https://ebooks.iospress.nl/pdf/doi/10.3233/SHTI{volume}'
+      manual_url: 'https://journals.sagepub.com/doi/book/10.3233/SHTI{volume}'
+      file_name: 'SHTI{volume}.pdf'
+    pdf_url_patterns: &shti_patterns
+      - 'https://journals.sagepub.com/doi/pdf/{doi}?download=true'
+      - 'https://ebooks.iospress.nl/pdf/doi/{doi}'
+    min_pages: 2               # includes 2-page short papers (full papers are about 5 pages)
+    min_words: 300             # short papers are about 600-900 words
+
   mie:
     name: MIE
-    query: 'JOURNAL:"Stud Health Technol Inform"'
+    listing: *shti_listing
     year_rule: volume_map
     volumes: {270: 2020, 281: 2021, 294: 2022, 302: 2023, 316: 2024, 327: 2025, 336: 2026}
-    # 281 (MIE 2021) is unconfirmed: if `status` shows no mie 2021 rows, look up the right volume
-    route: pdf
+    fulltext: [open_pdf]
+    volume_files: *shti_volumes
+    pdf_url_patterns: *shti_patterns
     min_pages: 2
     min_words: 300
-  amia:
-    # Disabled: AMIA proceedings are free to read in PMC but not in the open access subset, so
-    # Europe PMC does not serve the full text, and PMC forbids bulk download from its website.
-    # Re-enable only with a text-mining permission (AMIA or the BGU library).
-    enabled: false
-    name: AMIA Annual Symposium
-    query: 'JOURNAL:"AMIA Annu Symp Proc"'
-    year_rule: volume
-    route: pmc
+
+  # --- Journals: open access JATS XML from PubMed Central
   jamia:
     name: Journal of the American Medical Informatics Association
-    query: 'JOURNAL:"J Am Med Inform Assoc"'
+    listing: {source: europepmc, query: 'JOURNAL:"J Am Med Inform Assoc"'}
     year_rule: pub_year
-    route: pmc                       # open access / PMC subset only; no paywalled scraping
+    fulltext: [pmc]                # open access subset only; paywalled papers are never scraped
+
   lancet_dh:
     name: The Lancet Digital Health
-    query: 'JOURNAL:"Lancet Digit Health"'
+    listing: {source: europepmc, query: 'JOURNAL:"Lancet Digit Health"'}
     year_rule: pub_year
-    route: pmc
-    fallback: elsevier   # papers not yet in PMC: Elsevier API (needs ELSEVIER_API_KEY); all are open access
+    fulltext: [pmc, elsevier]      # papers not (yet) in PMC: Elsevier API, needs ELSEVIER_API_KEY
+
   npj_dm:
     name: npj Digital Medicine
-    query: 'JOURNAL:"NPJ Digit Med"'
+    listing: {source: europepmc, query: 'JOURNAL:"NPJ Digit Med"'}
     year_rule: pub_year
-    route: pmc
+    fulltext: [pmc]
+
   jamia_open:
     name: JAMIA Open
-    query: 'JOURNAL:"JAMIA Open"'
+    listing: {source: europepmc, query: 'JOURNAL:"JAMIA Open"'}
     year_rule: pub_year
-    route: pmc
+    fulltext: [pmc]
+
   jmir_mi:
     name: JMIR Medical Informatics
-    query: 'JOURNAL:"JMIR Med Inform"'
+    listing: {source: europepmc, query: 'JOURNAL:"JMIR Med Inform"'}
     year_rule: pub_year
-    route: pmc
+    fulltext: [pmc]
+
   bmc_midm:
     name: BMC Medical Informatics and Decision Making
-    query: 'JOURNAL:"BMC Med Inform Decis Mak"'
+    listing: {source: europepmc, query: 'JOURNAL:"BMC Med Inform Decis Mak"'}
     year_rule: pub_year
-    route: pmc
+    fulltext: [pmc]
+
+  amia:
+    # Disabled: AMIA proceedings are free to read in PMC but not in the open access subset, so no API serves
+    # their full text and PMC forbids bulk download from its website. Enable only with text-mining permission.
+    enabled: false
+    name: AMIA Annual Symposium
+    listing: {source: europepmc, query: 'JOURNAL:"AMIA Annu Symp Proc"'}
+    year_rule: volume              # the volume field is the symposium year
+    fulltext: [pmc]
