@@ -3,6 +3,13 @@
 Each version fixed a real problem met while building the November 2026 corpus. The reasons are kept here because
 they explain most design decisions in the code.
 
+## v1.1.0 (December 2026)
+- New `validate` command to estimate the corpus junk rate:
+  - Automatic checks on every paper: duplicates and near-duplicates, empty or garbled text, non-English text,
+    text that doesn't match the paper, page-header and table residue, eligibility hints.
+  - A stratified hand-check sample.
+  - `--score`: the junk rate x with a 95% confidence interval, and how often each flag really meant junk.
+
 ## v1.0.0 (December 2026): `paper_corpus`, the general version
 - **Venue-independent structure:**
   - Listing sources (`sources/`), full-text fetchers (`fulltext/`) and parsers (`parsers/`) are plugins chosen

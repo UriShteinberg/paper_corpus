@@ -31,6 +31,7 @@ kind of source (e.g. OpenReview for ML conferences) takes one small plugin class
 - [Adding venues](#adding-venues)
 - [Better PDF text with GROBID](#better-pdf-text-with-grobid)
 - [Output](#output)
+- [Validating the corpus (junk rate)](#validating-the-corpus-junk-rate)
 - [Commands](#commands)
 - [Legal and ethical notes](#legal-and-ethical-notes)
 - [Tests](#tests)
@@ -44,7 +45,7 @@ Requirements: Python 3.10 or newer, Linux, macOS or Windows with WSL, and about 
 including the raw cache. GROBID is optional.
 
 ```bash
-unzip paper_corpus_v1.0.zip && cd paper_corpus
+unzip paper_corpus_v1.1.zip && cd paper_corpus
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 echo 'contact_email: "you@university.ac.il"' > local.yaml     # sent to the APIs as polite identification
@@ -127,6 +128,7 @@ paper_corpus/
     __main__.py            command line
     config.py              load config.yaml + local.yaml, fill defaults, check every venue
     grobid_trial.py        `grobid-trial`: compare GROBID with PyMuPDF on cached PDFs
+    validate.py            `validate`: automatic junk checks + hand-check sample + junk-rate estimate
     core/                  venue-independent machinery
       pipeline.py          the steps: enumerate, fetch, reparse, export, status
       rules.py             eligibility rules (prefilter before download, postfilter after)
@@ -291,6 +293,38 @@ re-parsing without downloading again, and holds one log file per command run.
 
 ---
 
+## Validating the corpus (junk rate)
+
+Every scraped corpus contains some junk. How much is measured in two stages:
+
+1. **Automatic checks on every paper:**
+   ```bash
+   python -m paper_corpus validate
+   ```
+   - **Severe flags** (probably junk): empty text, duplicate DOI or title, near-duplicate text (MinHash), garbled
+     characters, not English, and text that doesn't match the paper's official abstract and title (a wrong book
+     cut or a wrong PDF).
+   - **Quality flags** (usable but dirty): leftover page headers, table cells, references in the body, very long
+     texts, missing abstract or references.
+   - **Eligibility hints:** titles or abstracts suggesting a review, protocol, perspective and similar.
+
+   The output (`work/validation/<time>/`) holds `summary.md` (flag rates per venue and parser, duplicate groups)
+   and `flags.csv` (one row per paper, with every metric).
+2. **A hand check of a sample.** `audit_sample.csv` lists 120 papers from three groups: severe-flagged 30,
+   other-flagged 30 and clean 60. The papers are spread across venues, and flagged papers are deliberately
+   over-sampled. For each paper, mark `junk (y/n)` and a reason. Then:
+   ```bash
+   python -m paper_corpus validate --score work/validation/<time>/audit_sample.csv
+   ```
+   This gives **x**, the share of junk in the whole corpus, with a 95% confidence interval. It weights each
+   group by its share of the corpus. It also reports how often each flag really meant junk, which shows which
+   checks can later remove junk automatically.
+
+Run it again after `reparse` (GROBID) or a new venue to see what changed. The group sizes can be changed with
+`--audit S,F,C`.
+
+---
+
 ## Commands
 
 | Command | Purpose |
@@ -301,6 +335,7 @@ re-parsing without downloading again, and holds one log file per command run.
 | `reparse [--workers N]` | Re-extract PDF papers with GROBID |
 | `grobid-trial [--n N] [--venue V]` | Compare GROBID and PyMuPDF on a sample; writes a report, changes nothing |
 | `export` | Write `dataset/` |
+| `validate [--audit S,F,C]` / `validate --score FILE` | Junk checks and hand-check sample / junk-rate estimate with 95% CI |
 | `status` | Counts per venue and year, and the most common exclusion and failure reasons |
 | `run` | `enumerate` + `books` + `fetch` + `export` |
 
@@ -327,7 +362,7 @@ All commands accept `--config path/to/config.yaml`. Each run writes a log to `wo
 ```bash
 pip install pytest && python -m pytest
 ```
-52 offline tests, with no network: every outside service is replaced by a fake. They cover:
+60 offline tests, with no network: every outside service is replaced by a fake. They cover:
 - parsers (JATS, Elsevier, PyMuPDF, GROBID)
 - eligibility rules and their order
 - config checking and the upgrade of v0.5 configs
@@ -335,6 +370,7 @@ pip install pytest && python -m pytest
 - full runs: balancing across venues, venue dropping, resuming, fallbacks
 - whole-volume splitting and repair
 - GROBID `reparse` and the trial report
+- the junk validator: every check, near-duplicates, the sample and the stratified estimate
 - a brand-new source and fetcher plugged in end to end
 
 Version 1.0 was also checked against the previous scraper (`mi_corpus` v0.5.3) on identical inputs. Every

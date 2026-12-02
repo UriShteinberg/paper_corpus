@@ -7,6 +7,7 @@
   reparse        re-extract every PDF-based paper with GROBID (start GROBID first)
   grobid-trial   compare GROBID with PyMuPDF on a sample of cached PDFs; writes a report, changes nothing
   export         write the dataset/ folder (papers.jsonl, metadata.csv, text/*.md, provenance/, README.md)
+  validate       check every exported paper for junk and draw a hand-check sample (--score FILE: estimate x)
   status         counts per venue/year and the most common exclusion reasons
   run            enumerate + books + fetch + export
 
@@ -15,6 +16,8 @@ Examples:
   python -m paper_corpus fetch --target 12          # smoke test: a few papers per venue
   python -m paper_corpus grobid-trial --n 10 --venue mie
   python -m paper_corpus reparse --workers 4
+  python -m paper_corpus validate                    # then label the sample and:
+  python -m paper_corpus validate --score work/validation/<time>/audit_sample.csv
 
 Your own settings (contact_email, overrides) go in local.yaml next to config.yaml.
 """
@@ -30,7 +33,7 @@ from .core.context import Ctx
 from .core.util import setup_logging
 from .fulltext import volumes
 
-COMMANDS = ["enumerate", "books", "fetch", "reparse", "grobid-trial", "export", "status", "run"]
+COMMANDS = ["enumerate", "books", "fetch", "reparse", "grobid-trial", "export", "validate", "status", "run"]
 NEEDS_EMAIL = {"enumerate", "books", "fetch", "run"}
 
 
@@ -45,6 +48,9 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, help="reparse/grobid-trial: parallel GROBID requests")
     ap.add_argument("--n", type=int, default=10, help="grobid-trial: number of papers to compare")
     ap.add_argument("--venue", action="append", help="grobid-trial: only these venues (repeatable)")
+    ap.add_argument("--score", metavar="AUDIT_CSV", help="validate: estimate x from a labelled audit_sample.csv")
+    ap.add_argument("--audit", default="30,30,60", metavar="S,F,C",
+                    help="validate: papers to sample from the severe, flagged and clean groups (default 30,30,60)")
     ap.add_argument("--version", action="version", version=f"paper_corpus {__version__}")
     args = ap.parse_args(argv)
 
@@ -83,6 +89,15 @@ def main(argv=None):
         from .grobid_trial import run_trial
         out = run_trial(ctx, n=args.n, venues=args.venue, workers=args.workers)
         return 0 if out else 1
+    if args.command == "validate":
+        from .validate import run_validation, score_audit
+        if args.score:
+            res = score_audit(args.score)
+            print(f"x = {100 * res['x']:.1f}%  (95% CI {100 * res['ci_low']:.1f}% to {100 * res['ci_high']:.1f}%)"
+                  f"  -> details in {args.score.rsplit('/', 1)[0]}/score.md")
+            return 0
+        s, f, c = (int(v) for v in args.audit.split(","))
+        return 0 if run_validation(ctx, {"severe": s, "flagged": f, "clean": c}) else 1
     if args.command in ("export", "run"):
         pipeline.export(ctx)
     pipeline.status(ctx)
