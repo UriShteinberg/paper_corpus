@@ -3,6 +3,20 @@
 Each version fixed a real problem met while building the November 2026 corpus. The reasons are kept here because
 they explain most design decisions in the code.
 
+## v1.2.0 (December 2026)
+Fixes found by the first `validate` run on the 10,907-paper corpus.
+- **JATS inline formulas:**
+  - Now kept as compact LaTeX (`\alpha_i`).
+  - Before, Springer/BMC formulas came out with their full LaTeX preamble plus a MathML copy. That produced
+    long garbage tokens in about 300 BMC and npj papers, which were flagged as garbled.
+- **JATS references inside `<citation-alternatives>`** are now found (npj and others showed no references).
+- **`reparse --xml`:** re-parses every journal paper from the cached XML, offline, after a parser fix.
+- **`books --replace-direct`:** replaces MEDINFO/MIE papers taken from repository copies with the published
+  version cut from the volume. One repository served the wrong paper's PDF (MIE 2026 shti260708 held MIE 2024
+  shti240451).
+- **`validate`:** `text_mismatch` also fires when the file's own abstract differs from the official abstract, or
+  when the text carries another paper's DOI stamp from the same series.
+
 ## v1.1.0 (December 2026)
 - New `validate` command to estimate the corpus junk rate:
   - Automatic checks on every paper: duplicates and near-duplicates, empty or garbled text, non-English text,

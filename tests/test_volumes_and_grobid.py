@@ -172,3 +172,32 @@ def test_trial_boilerplate_metric_sees_running_headers():
     body = d["sections"][0]["text"]
     assert _boilerplate(body) >= 6                  # 4 repeated headers + page numbers
     assert _boilerplate("Intro paragraph.\n\nMethods paragraph.") == 0
+
+
+def test_books_replace_direct(cfg, monkeypatch):
+    ctx = setup_book(shti_cfg(cfg), monkeypatch)
+    pid = "10_3233_shti250002"
+    ctx.state.set_status(pid, "accepted", "", "pymupdf", "direct")           # came from a repository copy
+    assert volumes.split(ctx, False, pipeline.process_pdf_bytes)["accepted"] == 2
+    assert ctx.state.get(pid)["via"] == "direct"                              # default: left alone
+    assert volumes.split(ctx, False, pipeline.process_pdf_bytes, replace_direct=True)["accepted"] == 1
+    assert ctx.state.get(pid)["via"] == "book:SHTI327.pdf"
+
+
+def test_reparse_xml_from_cache(cfg, monkeypatch):
+    from conftest import with_venues
+    from data import JATS_RESEARCH, epmc_record
+    cfg = with_venues(cfg, {"jx": {"name": "J", "listing": {"source": "europepmc", "query": "JX"}, "fulltext": ["pmc"]}},
+                      target_total=2)
+    monkeypatch.setattr(europepmc, "search_all", lambda http, q, desc="": iter([epmc_record(i, "J", 2025) for i in range(2)]))
+    monkeypatch.setattr(europepmc, "fulltext_xml", lambda http, pmcid: JATS_RESEARCH)
+    ctx = Ctx(cfg)
+    pipeline.enumerate_candidates(ctx)
+    pipeline.fetch(ctx)
+    pid = ctx.state.rows("accepted")[0]["paper_id"]
+    (ctx.work / "cache/xml" / f"{pid}.xml").write_bytes(
+        JATS_RESEARCH.replace(b"We used <inline-formula><tex-math>x</tex-math></inline-formula> models.",
+                              b"We used <inline-formula><tex-math>\\documentclass{minimal}\\begin{document}$$y$$\\end{document}</tex-math></inline-formula> models."))
+    assert pipeline.reparse_xml(ctx) == {"accepted->accepted (jats)": 2}
+    text = json.loads((ctx.work / "parsed" / f"{pid}.json").read_text())["full_text"]
+    assert "We used y models." in text and "documentclass" not in text

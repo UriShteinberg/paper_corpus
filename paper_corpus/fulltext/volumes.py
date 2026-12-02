@@ -137,11 +137,15 @@ def _scan(pdfdoc, patterns):
     return hits
 
 
-def split(ctx, grobid_ok, process_pdf_bytes):
+def split(ctx, grobid_ok, process_pdf_bytes, replace_direct=False):
     """Cut every volume PDF in books_dir into papers and process the eligible, not-yet-accepted ones.
 
     `process_pdf_bytes` is pipeline.process_pdf_bytes (passed in to avoid a circular import). It parses the
     PDF piece, applies postfilter and returns (status, reason, parser, via, doc). Returns a Counter of statuses.
+
+    replace_direct=True also re-cuts papers already accepted from another source (e.g. a repository copy found
+    through Unpaywall): the published volume is the authoritative version, and repository copies can be an
+    author's draft or, occasionally, the wrong file.
     """
     pymupdf = _pymupdf()
     venues = volume_venues(ctx)
@@ -152,7 +156,8 @@ def split(ctx, grobid_ok, process_pdf_bytes):
     all_rows = ctx.state.db.execute(
         f"SELECT * FROM candidates WHERE venue IN ({marks}) AND doi IS NOT NULL", list(venues)).fetchall()
     known = {_sid(r["doi"]): r for r in all_rows}
-    todo = {s: r for s, r in known.items() if r["eligible"] and r["status"] != "accepted"}
+    todo = {s: r for s, r in known.items() if r["eligible"] and (
+        r["status"] != "accepted" or (replace_direct and not (r["via"] or "").startswith("book:")))}
     results = Counter()
     pdfs = sorted(books_dir(ctx).glob("*.pdf"))
     if not pdfs:

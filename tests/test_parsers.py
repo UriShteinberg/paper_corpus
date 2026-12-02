@@ -76,3 +76,18 @@ def test_grobid_helper_tei():
 def test_grobid_unreachable_is_quiet():
     # a real request to a closed port: no exception, just None / False
     assert grobid.process("http://127.0.0.1:9", b"%PDF-1.4", timeout=2) is None
+
+
+def test_jats_inline_formulas_and_nested_references():
+    """Springer/BMC style: LaTeX with a full preamble plus a MathML copy; references in citation-alternatives."""
+    x = b"""<article><front><article-meta><title-group><article-title>T</article-title></title-group></article-meta></front>
+    <body><sec><title>Methods</title><p>We set <inline-formula id="IEq1"><alternatives><tex-math id="M1">\\documentclass[12pt]{minimal}
+    \\usepackage{amsmath}\\usepackage{wasysym}\\setlength{\\oddsidemargin}{-69pt}\\begin{document}$$\\alpha_i$$\\end{document}</tex-math>
+    <mml:math xmlns:mml="http://www.w3.org/1998/Math/MathML"><mml:msub><mml:mi>alpha</mml:mi><mml:mi>i</mml:mi></mml:msub></mml:math>
+    <inline-graphic/></alternatives></inline-formula> to one and <inline-formula><mml:math xmlns:mml="http://www.w3.org/1998/Math/MathML">
+    <mml:mi>k</mml:mi></mml:math></inline-formula> large.</p></sec></body>
+    <back><ref-list><ref><citation-alternatives><element-citation><article-title>Nested</article-title></element-citation>
+    <mixed-citation>Doe J. Nested ref. 2020.</mixed-citation></citation-alternatives></ref></ref-list></back></article>"""
+    d = jats.parse(x)
+    assert d["sections"][0]["text"] == "We set \\alpha_i to one and k large."
+    assert d["references"] == ["Doe J. Nested ref. 2020."]

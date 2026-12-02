@@ -17,8 +17,11 @@ STAGE 1, automatic checks on every paper (fast, no network). Each check sets a f
     near_duplicate      body text >= 80% similar to another paper (bottom-k MinHash on 5-word shingles)
     garbled             broken characters: U+FFFD, (cid:NN) codes, glued words, letter-by-letter spacing
     not_english         too few common English words (texts of 200+ words)
-    text_mismatch       the body barely mentions the words of the paper's official abstract AND title:
-                        the classic sign of a wrong book cut or a wrong PDF
+    text_mismatch       the text belongs to another paper (wrong book cut, wrong PDF). Any of:
+                        - the body barely mentions the official abstract's AND title's words
+                        - the abstract found in the PDF/XML differs from the official abstract
+                        - the text carries another paper's DOI stamp from the same series
+                          (e.g. "doi:10.3233/SHTI240451" inside paper SHTI260708)
   quality flags (usable, but dirty)
     boilerplate         5+ repeated short lines or bare page numbers (running headers, footers)
     table_residue       10%+ of lines are mostly numbers (table cells in the text)
@@ -77,6 +80,7 @@ _TOKEN = re.compile(r"\S+")
 _REF_LINE = re.compile(r"^\s*(\[\d+\]|\d{1,3}[.)])\s+\S.*\b(19|20)\d\d\b")
 _REF_LINE2 = re.compile(r"\bet al\b.*\b(19|20)\d\d\b|\bdoi:\s*10\.|\bhttps?://doi\.org/", re.I)
 _CID = re.compile(r"\(cid:\d+\)")
+_DOI = re.compile(r"\b10\.\d{4,9}/[^\s\]\)>,;\"']+", re.I)
 _SPACED = re.compile(r"(?:\b\w\s){6,}")     # "a b s t r a c t" letter-by-letter spacing
 ELIGIBILITY_TITLE = re.compile(
     r"\b(protocol|perspective|viewpoint|commentary|editorial|tutorial|erratum|corrigendum|correction|"
@@ -190,6 +194,24 @@ def check_paper(doc, listing_abstract=""):
     if n_words >= 50 and m["abstract_overlap"] is not None and m["abstract_overlap"] < 0.35 \
             and (m["title_overlap"] is None or m["title_overlap"] < 0.5):
         flags.add("text_mismatch")
+    # The abstract the parser found in the file vs the official one (skipped when the export fell back to the
+    # official abstract, i.e. both are the same text)
+    own_abs = _content_words(doc.get("abstract"))
+    m["abstract_match"] = None
+    if len(own_abs) >= 15 and len(abs_words) >= 15 and \
+            " ".join(_WORD.findall((doc.get("abstract") or "").lower())) != " ".join(_WORD.findall(listing_abstract.lower())):
+        m["abstract_match"] = round(len(abs_words & own_abs) / len(abs_words), 2)
+        if m["abstract_match"] < 0.3:
+            flags.add("text_mismatch")
+    # Another paper's DOI from the same series printed in the text (page stamp of the wrong PDF)
+    own = (doc.get("doi") or "").lower()
+    series = re.match(r"(10\.\d+/[a-z]*)", own)
+    foreign = sorted({d.lower().rstrip(".") for d in _DOI.findall(body)} - {own})
+    if series:
+        foreign = [d for d in foreign if d.startswith(series.group(1)) and own not in body.lower()]
+        if foreign:
+            flags.add("text_mismatch")
+    m["foreign_doi"] = ";".join(foreign[:3]) if series else ""
     if m["boilerplate_lines"] >= 5:
         flags.add("boilerplate")
     if m["numeric_line_share"] >= 0.10 and m["numeric_line_share"] * len(re.split(r"\n+", body)) >= 5:
@@ -286,7 +308,7 @@ def run_validation(ctx, audit_sizes=None, seed=None):
 def _write_flags(out, rows):
     metric_cols = ["n_words", "n_tokens", "replacement_chars", "long_token_share", "one_char_share", "spaced_runs",
                    "stopword_share", "boilerplate_lines", "numeric_line_share", "ref_like_lines",
-                   "abstract_overlap", "title_overlap"]
+                   "abstract_overlap", "title_overlap", "abstract_match", "foreign_doi"]
     cols = ["paper_id", "venue", "year", "parser", "stratum", "flags", "duplicate_of", "title"] + metric_cols
     with open(out / "flags.csv", "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")

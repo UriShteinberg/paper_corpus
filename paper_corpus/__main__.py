@@ -2,9 +2,11 @@
 
   enumerate      list every paper of every venue, store metadata, apply the metadata rules
   books          venues with volume_files: cut whole proceedings PDFs in books/ into papers
-                 (--download first tries to download the volumes)
+                 (--download first tries to download the volumes; --replace-direct also replaces papers
+                 that came from repository copies with the published version from the volume)
   fetch          download + parse full text in queue order until the target is met (resumable)
-  reparse        re-extract every PDF-based paper with GROBID (start GROBID first)
+  reparse        re-extract every PDF-based paper with GROBID (start GROBID first);
+                 --xml: re-parse every journal paper from the cached XML instead (offline, after a parser fix)
   grobid-trial   compare GROBID with PyMuPDF on a sample of cached PDFs; writes a report, changes nothing
   export         write the dataset/ folder (papers.jsonl, metadata.csv, text/*.md, provenance/, README.md)
   validate       check every exported paper for junk and draw a hand-check sample (--score FILE: estimate x)
@@ -45,6 +47,9 @@ def main(argv=None):
     ap.add_argument("--target", type=int, help="fetch: override target_total (e.g. 12 for a smoke test)")
     ap.add_argument("--retry-failed", action="store_true", help="put failed papers back in the queue first")
     ap.add_argument("--download", action="store_true", help="books: try to download the volume PDFs first")
+    ap.add_argument("--replace-direct", action="store_true",
+                    help="books: re-cut papers already taken from repository copies, from the published volume")
+    ap.add_argument("--xml", action="store_true", help="reparse: re-parse journal papers from the cached XML")
     ap.add_argument("--workers", type=int, help="reparse/grobid-trial: parallel GROBID requests")
     ap.add_argument("--n", type=int, default=10, help="grobid-trial: number of papers to compare")
     ap.add_argument("--venue", action="append", help="grobid-trial: only these venues (repeatable)")
@@ -77,14 +82,18 @@ def main(argv=None):
     if args.command in ("books", "run"):
         if args.download:
             volumes.download(ctx)
-        volumes.split(ctx, pipeline.grobid_status(ctx), pipeline.process_pdf_bytes)
+        volumes.split(ctx, pipeline.grobid_status(ctx), pipeline.process_pdf_bytes,
+                      replace_direct=args.replace_direct)
     if args.command in ("fetch", "run"):
         if ctx.state.count() == 0:
             print("No candidates yet: run `enumerate` first.", file=sys.stderr)
             return 2
         pipeline.fetch(ctx, args.target)
     if args.command == "reparse":
-        pipeline.reparse(ctx, workers=args.workers)
+        if args.xml:
+            pipeline.reparse_xml(ctx)
+        else:
+            pipeline.reparse(ctx, workers=args.workers)
     if args.command == "grobid-trial":
         from .grobid_trial import run_trial
         out = run_trial(ctx, n=args.n, venues=args.venue, workers=args.workers)

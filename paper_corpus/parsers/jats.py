@@ -7,10 +7,12 @@ JATS labels every part of an article, so extraction is exact:
     <back>   <ref-list> references, acknowledgements (dropped)
 
 Figures, tables, display formulas, media and supplementary material are removed before the text is read,
-keeping any sentence that continues after them. Graphical and teaser abstracts are skipped.
+keeping any sentence that continues after them. Inline formulas are kept as compact LaTeX. Graphical and
+teaser abstracts are skipped.
 """
 
 import copy
+import re
 
 from ..core.util import norm, parse_xml, remove_keep_tail, text_of
 
@@ -20,11 +22,40 @@ SKIP_ABSTRACT_TYPES = {"graphical", "teaser", "toc", "web-summary", "precis", "s
 HEADING_GROUP_TYPES = {"heading", "display-channel", "article-type"}
 
 
+_TEX_DOC = re.compile(r"\\begin\{document\}(.*?)\\end\{document\}", re.S)
+
+
+def formula_text(f):
+    """Compact text for an inline formula: its LaTeX without the document preamble and $ signs, e.g. '\\alpha_i'.
+
+    Publishers often store each formula twice (<tex-math> and MathML) and Springer/BMC wrap the LaTeX in a full
+    preamble (\\documentclass...\\usepackage...); reading the element as plain text then produced long garbage.
+    Falls back to the MathML text when there is no LaTeX.
+    """
+    tex = f.find(".//tex-math")
+    if tex is not None:
+        t = "".join(tex.itertext())
+        m = _TEX_DOC.search(t)
+        if m:
+            t = m.group(1)
+        t = norm(t).strip("$ ").strip()
+        if t:
+            return t
+    math = f.find(".//math")
+    return text_of(math if math is not None else f)
+
+
 def _clean(el):
-    """A copy of `el` with every DROP_TAGS element removed (text after them kept)."""
+    """A copy of `el` with every DROP_TAGS element removed (text after them kept) and inline formulas reduced
+    to one compact LaTeX string."""
     el = copy.deepcopy(el)
     for bad in [e for e in el.iter() if isinstance(e.tag, str) and e.tag in DROP_TAGS]:
         remove_keep_tail(bad)
+    for f in [e for e in el.iter() if isinstance(e.tag, str) and e.tag == "inline-formula"]:
+        compact = formula_text(f)
+        for child in list(f):
+            f.remove(child)
+        f.text = f" {compact} " if compact else " "
     return el
 
 
@@ -128,11 +159,12 @@ def parse(xml_bytes):
             doc["sections"].pop(0)
 
     for ref in root.findall(".//back/ref-list/ref"):
-        cit = ref.find("mixed-citation")
+        # citations can sit inside <citation-alternatives>, so search the whole <ref>
+        cit = ref.find(".//mixed-citation")
         if cit is None:
-            cit = ref.find("element-citation")
+            cit = ref.find(".//element-citation")
         if cit is None:
-            cit = ref.find("citation")
+            cit = ref.find(".//citation")
         if cit is None:
             continue
         t = norm(" ".join(x.strip() for x in cit.itertext() if x.strip()))

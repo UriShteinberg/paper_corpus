@@ -166,3 +166,25 @@ def test_titles_differing_by_a_number_are_not_duplicates(cfg, tmp_path):
     rows = {r["paper_id"]: r for r in csv.DictReader(open(out / "flags.csv"))}
     assert "duplicate_title" in rows["a"]["flags"] and "duplicate_title" in rows["c"]["flags"]
     assert "duplicate_title" not in rows["b"]["flags"]
+
+
+def test_wrong_pdf_is_caught_by_abstract_and_doi_stamp():
+    """Modelled on MIE 2026 paper shti260708, whose repository PDF was MIE 2024 paper shti240451."""
+    h2h = ("Heart failure is the leading reason for seniors being admitted to hospitals. We evaluated the usability, "
+           "usefulness and added value of the H2HCare ambient assisted living system with eleven participants over a "
+           "three month field trial, examining quality of life, usability and efficacy of the coaching solution.")
+    pain = ("Digital navigation tools may support patients with chronic pain. This pilot study assessed the user "
+            "experience of a navigation prototype for pain management consultations, using think aloud sessions, "
+            "questionnaires and interviews with patients and clinicians in a university hospital pain centre.")
+    body = paper_text("heart failure seniors transitional care coaching", 11) + \
+        "\n\nDigital Health and Informatics Innovations (Eds.) Open Access by IOS Press. doi:10.3233/SHTI240451"
+    wrong = doc("10_3233_shti260708", 0, body=body, doi="10.3233/shti260708",
+                title="Digital Navigation: A UX Pilot Study in the Context of Pain Management", abstract=h2h)
+    m, flags = check_paper(wrong, pain)
+    assert "text_mismatch" in flags
+    assert m["abstract_match"] < 0.3 and m["foreign_doi"] == "10.3233/shti240451"
+    right = doc("10_3233_shti240451", 0, body=body, doi="10.3233/shti240451",
+                title="An eHealth Coaching Solution to Improve Transitional Care of Seniors with Heart Failure",
+                abstract=h2h)
+    m2, flags2 = check_paper(right, h2h)
+    assert "text_mismatch" not in flags2 and m2["foreign_doi"] == ""

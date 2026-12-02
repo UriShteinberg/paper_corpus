@@ -313,6 +313,37 @@ def reparse(ctx, workers=None, only_ids=None):
     return changed
 
 
+def reparse_xml(ctx):
+    """Re-parse every XML-based paper (parser jats or elsevier) from work/cache/xml/, offline and fast.
+
+    Use after a parser fix. Papers can change status (the text rules run again). Returns a summary Counter.
+    """
+    rows = ctx.state.db.execute(
+        "SELECT * FROM candidates WHERE parser IN ('jats','elsevier') AND status IN ('accepted','rejected')").fetchall()
+    changed = Counter()
+    for r in tqdm(rows, desc="reparse xml", unit="paper"):
+        kind, suffix = ("jats", "xml") if r["parser"] == "jats" else ("elsevier_xml", "elsevier.xml")
+        path = ctx.work / "cache/xml" / f"{r['paper_id']}.{suffix}"
+        if not path.exists():
+            changed["no_cached_xml"] += 1
+            continue
+        doc, parser, _ = parsers.parse_xml_kind(kind, path.read_bytes())
+        if doc is None:
+            changed["parse_error_kept_as_is"] += 1
+            continue
+        old = ctx.work / "parsed" / f"{r['paper_id']}.json"
+        doc["source_url"] = json.loads(old.read_text(encoding="utf-8")).get("source_url") if old.exists() else None
+        venue = ctx.venues.get(r["venue"])
+        if venue is None:
+            changed["venue_not_enabled"] += 1
+            continue
+        status, reason, parser, _, _ = finalize(ctx, r, json.loads(r["meta_json"]), venue, doc, parser, r["via"])
+        ctx.state.set_status(r["paper_id"], status, reason, parser, r["via"])
+        changed[f"{r['status']}->{status} ({parser})"] += 1
+    log.info("XML reparse results: %s", dict(changed))
+    return changed
+
+
 # ================================================================= export
 
 META_COLS = ["paper_id", "venue", "venue_name", "year", "doi", "pmid", "pmcid", "title", "authors", "journal",

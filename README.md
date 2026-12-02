@@ -45,7 +45,7 @@ Requirements: Python 3.10 or newer, Linux, macOS or Windows with WSL, and about 
 including the raw cache. GROBID is optional.
 
 ```bash
-unzip paper_corpus_v1.1.zip && cd paper_corpus
+unzip paper_corpus_v1.2.zip && cd paper_corpus
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 echo 'contact_email: "you@university.ac.il"' > local.yaml     # sent to the APIs as polite identification
@@ -330,9 +330,10 @@ Run it again after `reparse` (GROBID) or a new venue to see what changed. The gr
 | Command | Purpose |
 |---|---|
 | `enumerate` | List candidates and apply metadata rules. Safe to rerun: it refreshes metadata and never undoes download work |
-| `books [--download]` | Cut whole-volume PDFs into papers (not limited by `target_total`) |
+| `books [--download] [--replace-direct]` | Cut whole-volume PDFs into papers (not limited by `target_total`); `--replace-direct` also replaces repository copies with the published version |
 | `fetch [--target N] [--retry-failed]` | Download and parse until N papers are accepted |
 | `reparse [--workers N]` | Re-extract PDF papers with GROBID |
+| `reparse --xml` | Re-parse journal papers from the cached XML (offline; after a parser fix) |
 | `grobid-trial [--n N] [--venue V]` | Compare GROBID and PyMuPDF on a sample; writes a report, changes nothing |
 | `export` | Write `dataset/` |
 | `validate [--audit S,F,C]` / `validate --score FILE` | Junk checks and hand-check sample / junk-rate estimate with 95% CI |
@@ -362,7 +363,7 @@ All commands accept `--config path/to/config.yaml`. Each run writes a log to `wo
 ```bash
 pip install pytest && python -m pytest
 ```
-60 offline tests, with no network: every outside service is replaced by a fake. They cover:
+64 offline tests, with no network: every outside service is replaced by a fake. They cover:
 - parsers (JATS, Elsevier, PyMuPDF, GROBID)
 - eligibility rules and their order
 - config checking and the upgrade of v0.5 configs
