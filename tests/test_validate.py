@@ -178,13 +178,19 @@ def test_wrong_pdf_is_caught_by_abstract_and_doi_stamp():
             "questionnaires and interviews with patients and clinicians in a university hospital pain centre.")
     body = paper_text("heart failure seniors transitional care coaching", 11) + \
         "\n\nDigital Health and Informatics Innovations (Eds.) Open Access by IOS Press. doi:10.3233/SHTI240451"
-    wrong = doc("10_3233_shti260708", 0, body=body, doi="10.3233/shti260708",
+    wrong = doc("10_3233_shti260708", 0, body=body, doi="10.3233/shti260708", parser="pymupdf",
                 title="Digital Navigation: A UX Pilot Study in the Context of Pain Management", abstract=h2h)
     m, flags = check_paper(wrong, pain)
     assert "text_mismatch" in flags
     assert m["abstract_match"] < 0.3 and m["foreign_doi"] == "10.3233/shti240451"
-    right = doc("10_3233_shti240451", 0, body=body, doi="10.3233/shti240451",
+    right = doc("10_3233_shti240451", 0, body=body, doi="10.3233/shti240451", parser="pymupdf",
                 title="An eHealth Coaching Solution to Improve Transitional Care of Seniors with Heart Failure",
                 abstract=h2h)
     m2, flags2 = check_paper(right, h2h)
     assert "text_mismatch" not in flags2 and m2["foreign_doi"] == ""
+
+
+def test_doi_stamp_check_ignores_xml_texts():
+    body = paper_text("sepsis alerts", 3) + "\n\nSee also our earlier study (doi:10.1093/jamia/ocab999)."
+    m, flags = check_paper(doc("x", 0, body=body, doi="10.1093/jamia/ocae123", parser="jats"))
+    assert m["foreign_doi"] == "" and "text_mismatch" not in flags

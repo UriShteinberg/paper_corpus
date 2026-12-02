@@ -45,7 +45,7 @@ Requirements: Python 3.10 or newer, Linux, macOS or Windows with WSL, and about 
 including the raw cache. GROBID is optional.
 
 ```bash
-unzip paper_corpus_v1.2.zip && cd paper_corpus
+unzip paper_corpus_v1.3.zip && cd paper_corpus
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 echo 'contact_email: "you@university.ac.il"' > local.yaml     # sent to the APIs as polite identification
@@ -286,6 +286,7 @@ Main fields of `papers.jsonl`:
 | `references` | Reference list as plain strings |
 | `n_words` | Body words (abstract excluded) |
 | `parser` | `jats`, `elsevier`, `grobid`, `pymupdf` or `pdf_only` |
+| `abstract_extracted` | The abstract as read from the file. For PDF papers, `abstract` is the official one from the listing |
 | `retrieved_via`, `source_url`, `retrieved_at` | Provenance: e.g. `ncbi_efetch`, `book:SHTI316.pdf`, `direct` |
 
 `work/` (state database, raw cache, parsed JSON, logs) stays on the machine that ran the scraper. It allows
@@ -363,7 +364,7 @@ All commands accept `--config path/to/config.yaml`. Each run writes a log to `wo
 ```bash
 pip install pytest && python -m pytest
 ```
-64 offline tests, with no network: every outside service is replaced by a fake. They cover:
+67 offline tests, with no network: every outside service is replaced by a fake. They cover:
 - parsers (JATS, Elsevier, PyMuPDF, GROBID)
 - eligibility rules and their order
 - config checking and the upgrade of v0.5 configs

@@ -153,7 +153,10 @@ def test_reparse_stops_cleanly_on_ctrl_c(cfg, monkeypatch):
     parsers_now = sorted(r["parser"] for r in ctx.state.rows("accepted"))
     assert parsers_now == ["grobid", "pymupdf", "pymupdf"]     # the first paper is saved, the rest untouched
     monkeypatch.setattr(pipeline, "process_pdf_bytes", real)
-    assert pipeline.reparse(ctx, workers=2) == {"accepted->accepted (grobid)": 2}   # rerun continues
+    calls_before = []
+    monkeypatch.setattr(grobid, "process", lambda base, pdf, timeout=180: calls_before.append(1) or tei(400))
+    assert pipeline.reparse(ctx, workers=2) == {"accepted->accepted (grobid)": 3}   # rerun covers all 3
+    assert len(calls_before) == 2      # the paper already done is re-read from its cached TEI, not sent again
 
 
 def test_trial_boilerplate_metric_sees_running_headers():

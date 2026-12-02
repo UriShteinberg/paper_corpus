@@ -3,6 +3,21 @@
 Each version fixed a real problem met while building the November 2026 corpus. The reasons are kept here because
 they explain most design decisions in the code.
 
+## v1.3.0 (December 2026)
+Fixes from the GROBID trial on MEDINFO/MIE papers.
+- **GROBID reader: text swallowed by a copyright box is rescued.** GROBID sometimes treated the IOS Press
+  copyright box as a figure and pulled the following section into it (MIE 2026 shti260480 lost its Methods).
+  Body text inside a non-table figure is now kept if it isn't a caption.
+- **Furniture headings dropped.** Copyright lines and "Figure 1:" used as section headings are dropped; their
+  paragraphs are kept.
+- **Notices stripped from body text:** copyright and open access notices, DOI stamps and corresponding-author
+  footnotes.
+- **PDF papers use the official abstract.** GROBID sometimes kept only part of it. The extracted one is kept as
+  `abstract_extracted` and used by `validate`'s wrong-paper check.
+- **`reparse` also re-reads papers already parsed with GROBID,** from their cached TEI, with no new GROBID calls.
+- **`validate`:** the DOI-stamp check now applies to PDF texts only. XML bodies legitimately cite DOIs from the
+  same journal: 12 JAMIA and 2 Lancet false alarms.
+
 ## v1.2.0 (December 2026)
 Fixes found by the first `validate` run on the 10,907-paper corpus.
 - **JATS inline formulas:**

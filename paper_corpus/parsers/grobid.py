@@ -20,6 +20,7 @@ are left out.
 """
 
 import logging
+import re
 
 import requests
 
@@ -61,8 +62,40 @@ def process(base, pdf_bytes, timeout=180):
     return r.content
 
 
+# Page furniture GROBID sometimes treats as a heading or a "figure": publisher copyright boxes, open access
+# notices, DOI stamps, corresponding-author footnotes. Each pattern is anchored on fixed wording, so it never
+# reaches back into the sentence before it. (The volume title in front of the editors may remain: a few words.)
+_FURNITURE_PATTERNS = [
+    r"(?:[A-Z]\.\s?){1,3}[^\s.]+ et al\.\s*\(Eds\.\)\s*",                      # J. Mantas et al. (Eds.)
+    r"©\s*\d{4}\s*[^.]*?\.(?=\s|$)",                                              # © 2024 The Authors.
+    r"This article is published online with Open Access.*?\(CC BY[^)]*\)\.?",
+    r"\bdoi:\s*10\.\d{4,9}/\S+",
+    r"\d?\s*Corresponding Author:?[^@]{0,200}@[\w.\-]+\.[a-z]{2,}\.?",
+]
+_FURNITURE = re.compile("|".join(_FURNITURE_PATTERNS), re.I | re.S)
+_CAPTION = re.compile(r"^(fig(ure)?|table|tab)\.?\s*\d", re.I)
+
+
+def strip_furniture(text):
+    """Remove copyright / open access / DOI-stamp / corresponding-author fragments from a piece of text."""
+    return re.sub(r"\s{2,}", " ", _FURNITURE.sub(" ", text or "")).strip(" .;:")
+
+
+def _is_furniture_heading(h):
+    return bool(h) and (bool(_FURNITURE.search(h)) or bool(_CAPTION.match(h)) or "IOS Press" in h
+                        or "(Eds.)" in h)
+
+
 def parse(tei_bytes):
-    """GROBID TEI XML bytes -> DOC (see core/records.py), or None if unreadable."""
+    """GROBID TEI XML bytes -> DOC (see core/records.py), or None if unreadable.
+
+    Repairs two GROBID habits seen on IOS Press proceedings (December 2026 trial):
+      * a copyright box swallowed as a "figure" together with the section that follows it: the text of a
+        non-table figure is kept as body text if, after removing the furniture, it is not a caption and has
+        25+ words
+      * furniture used as a section heading (the copyright line, "Figure 1:"): the heading is dropped and its
+        paragraphs are kept
+    """
     root = parse_xml(tei_bytes)
     if root is None:
         return None
@@ -73,17 +106,28 @@ def parse(tei_bytes):
            "sections": [], "references": []}
     body = root.find(".//text/body")
     if body is not None:
-        for div in body.findall("div"):
-            head = div.find("head")
+        for el in body:
+            if el.tag == "figure":
+                if (el.get("type") or "") == "table":
+                    continue
+                rescued = strip_furniture(text_of(el))
+                if len(rescued.split()) >= 25 and not _CAPTION.match(rescued):
+                    doc["sections"].append({"heading": "", "level": 1, "text": rescued})
+                continue
+            if el.tag != "div":
+                continue
+            head = el.find("head")
             heading = text_of(head)
             n = (head.get("n") or "") if head is not None else ""
             level = n.rstrip(".").count(".") + 1 if n else 1
+            if _is_furniture_heading(heading):
+                heading, level = "", 1
             paras = []
-            for el in div:
-                if el.tag == "p":
-                    paras.append(text_of(el))
-                elif el.tag == "list":
-                    paras += ["- " + text_of(i) for i in el.findall("item")]
+            for c in el:
+                if c.tag == "p":
+                    paras.append(strip_furniture(text_of(c)) if _FURNITURE.search(text_of(c)) else text_of(c))
+                elif c.tag == "list":
+                    paras += ["- " + text_of(i) for i in c.findall("item")]
             paras = [p for p in paras if p]
             if heading or paras:
                 doc["sections"].append({"heading": heading, "level": level, "text": "\n\n".join(paras)})

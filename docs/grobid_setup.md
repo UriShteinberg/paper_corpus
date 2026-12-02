@@ -128,10 +128,12 @@ Then, with GROBID still running:
 python -m paper_corpus reparse
 ```
 This re-reads every PDF-based paper from the cache (no downloads) and replaces its text with GROBID's version.
+Papers already parsed with GROBID are re-read from their cached GROBID output, so reader fixes reach them
+without calling GROBID again.
 It sends 4 PDFs to GROBID at a time (`grobid.workers` in config.yaml). On a laptop CPU, expect very roughly 1 to 3
 seconds per short paper, so 1 to 3 hours for 3,659 papers. That's an estimate: the trial report shows the real time
-per paper on your machine. It is safe to stop with `Ctrl+C` and run again; papers already done are skipped,
-because their parser is no longer `pymupdf`.
+per paper on your machine. It is safe to stop with `Ctrl+C` and run again; papers already done are re-read
+from their cached GROBID output in seconds, not sent to GROBID again.
 
 At the end, the log line `Reparse results:` counts what changed, e.g. `accepted->accepted (grobid): 3600`. Then
 rebuild the dataset:

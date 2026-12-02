@@ -161,7 +161,13 @@ def assemble(pid, venue_key, year, meta, venue, doc, parser, via):
     sections = doc.get("sections") or []
     body = "\n\n".join((f"## {s['heading']}\n\n{s['text']}" if s["heading"] else s["text"]).strip()
                        for s in sections if s["text"] or s["heading"])
-    abstract = doc.get("abstract") or meta_abstract(meta)
+    # For PDF text the official abstract from the listing is more reliable than the one read from the PDF
+    # (GROBID sometimes keeps only part of it). The extracted one is kept for checks (validate).
+    extracted_abstract = doc.get("abstract") or ""
+    if parser in ("grobid", "pymupdf", "pdf_only") and meta_abstract(meta):
+        abstract = meta_abstract(meta)
+    else:
+        abstract = extracted_abstract or meta_abstract(meta)
     full = f"## Abstract\n\n{abstract}\n\n{body}".strip() if abstract else body
     return {
         "paper_id": pid,
@@ -181,6 +187,7 @@ def assemble(pid, venue_key, year, meta, venue, doc, parser, via):
         "source_url": doc.get("source_url"), "retrieved_via": via, "parser": parser,
         "retrieved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "abstract": abstract,
+        "abstract_extracted": extracted_abstract,
         "sections": sections,
         "full_text": full,
         "references": doc.get("references", []),
@@ -259,7 +266,11 @@ def fetch(ctx, target=None):
 # ================================================================= reparse
 
 def reparse(ctx, workers=None, only_ids=None):
-    """Re-extract every PDF-based paper (parser pymupdf or pdf_only) with GROBID, from the cached PDFs.
+    """Re-extract every PDF-based paper with GROBID, from the cached PDFs.
+
+    Papers parsed with PyMuPDF (or kept as pdf_only) are sent to GROBID. Papers already parsed with GROBID are
+    re-read from their cached TEI (work/cache/tei/) without calling GROBID again, so improvements to the TEI
+    reader reach them too.
 
     Needs a running GROBID server. GROBID requests run in parallel (`grobid.workers`, default 4); parsing and
     database writes stay in the main thread. Papers can change status (e.g. accepted -> rejected if GROBID
@@ -271,7 +282,7 @@ def reparse(ctx, workers=None, only_ids=None):
     gcfg = ctx.cfg.get("grobid") or {}
     workers = int(workers or gcfg.get("workers", 4))
     rows = ctx.state.db.execute(
-        "SELECT * FROM candidates WHERE parser IN ('pymupdf','pdf_only') AND status IN ('accepted','rejected')"
+        "SELECT * FROM candidates WHERE parser IN ('pymupdf','pdf_only','grobid') AND status IN ('accepted','rejected')"
     ).fetchall()
     if only_ids:
         rows = [r for r in rows if r["paper_id"] in set(only_ids)]
@@ -285,12 +296,15 @@ def reparse(ctx, workers=None, only_ids=None):
             changed["no_cached_pdf"] += 1
     url, timeout = gcfg["url"], int(gcfg.get("timeout", 180))
 
-    def ask_grobid(path):            # runs in a worker thread; reads the PDF only when its turn comes
+    def ask_grobid(path, row):       # runs in a worker thread; reads the PDF only when its turn comes
+        cached = ctx.work / "cache/tei" / f"{row['paper_id']}.tei.xml"
+        if row["parser"] == "grobid" and cached.exists():
+            return cached.read_bytes()
         return grobid.process(url, path.read_bytes(), timeout)
 
     ex = ThreadPoolExecutor(max_workers=workers)
     try:
-        futs = {ex.submit(ask_grobid, path): (r, path) for r, path in todo}
+        futs = {ex.submit(ask_grobid, path, r): (r, path) for r, path in todo}
         for fut in tqdm(as_completed(futs), total=len(futs), desc="reparse", unit="paper"):
             r, path = futs[fut]
             tei = fut.result()

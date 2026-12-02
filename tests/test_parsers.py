@@ -91,3 +91,40 @@ def test_jats_inline_formulas_and_nested_references():
     d = jats.parse(x)
     assert d["sections"][0]["text"] == "We set \\alpha_i to one and k large."
     assert d["references"] == ["Doe J. Nested ref. 2020."]
+
+
+IOS_BOX = ("Opening the Personal Gate between Technology and Health Care M. Giacomini et al. (Eds.) © 2026 The Authors. "
+           "This article is published online with Open Access by IOS Press and distributed under the terms of the "
+           "Creative Commons Attribution Non-Commercial License 4.0 (CC BY-NC 4.0). doi:10.3233/SHTI260480")
+
+
+def test_grobid_rescues_text_swallowed_with_the_copyright_box():
+    """Modelled on MIE 2026 shti260480: GROBID put the copyright box AND the Methods section into a <figure>."""
+    methods = " ".join(["Architecture. The synchronisation service maps organ specific records with Python scripts."] * 5)
+    t = f"""<TEI xmlns="http://www.tei-c.org/ns/1.0"><teiHeader/><text><body>
+      <div><head n="1">Introduction</head><p>Intro text here.</p></div>
+      <div><head>{IOS_BOX}</head><p>Paragraph under a furniture heading.</p></div>
+      <div><head>Figure 1:</head><p>Text after a caption heading.</p></div>
+      <figure><head/><figDesc>{IOS_BOX} 2. Methods {methods}</figDesc></figure>
+      <figure><figDesc>Figure 1. A flow chart of the system.</figDesc></figure>
+      <figure type="table"><head>Table 1</head><figDesc>NUMBERS 1 2 3</figDesc></figure>
+    </body></text></TEI>""".encode()
+    d = grobid.parse(t)
+    heads = [s["heading"] for s in d["sections"]]
+    assert heads == ["Introduction", "", "", ""]
+    blob = json.dumps(d["sections"])
+    assert "Paragraph under a furniture heading." in blob and "Text after a caption heading." in blob
+    assert "synchronisation service" in d["sections"][-1]["text"]
+    for junk in ("©", "Open Access", "(Eds.)", "doi:10.3233", "flow chart", "NUMBERS"):
+        assert junk not in blob, junk
+
+
+def test_pdf_papers_use_the_official_abstract():
+    from paper_corpus.core.pipeline import assemble
+    meta = {"abstract_epmc": "Official complete abstract of the paper.", "title": "T"}
+    doc = {"abstract": "to inform improvements.", "sections": [{"heading": "Intro", "level": 1, "text": "Body."}]}
+    rec = assemble("p", "mie", 2025, meta, {"name": "MIE"}, dict(doc), "grobid", "book:x.pdf")
+    assert rec["abstract"] == "Official complete abstract of the paper."
+    assert rec["abstract_extracted"] == "to inform improvements."
+    rec = assemble("p", "jx", 2025, meta, {"name": "J"}, dict(doc), "jats", "ncbi_efetch")
+    assert rec["abstract"] == "to inform improvements."           # XML abstracts are reliable: kept

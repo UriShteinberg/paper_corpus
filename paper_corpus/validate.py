@@ -20,8 +20,9 @@ STAGE 1, automatic checks on every paper (fast, no network). Each check sets a f
     text_mismatch       the text belongs to another paper (wrong book cut, wrong PDF). Any of:
                         - the body barely mentions the official abstract's AND title's words
                         - the abstract found in the PDF/XML differs from the official abstract
-                        - the text carries another paper's DOI stamp from the same series
-                          (e.g. "doi:10.3233/SHTI240451" inside paper SHTI260708)
+                        - a PDF-based text carries another paper's DOI stamp from the same series
+                          (e.g. "doi:10.3233/SHTI240451" inside paper SHTI260708; XML texts are fetched by
+                          the paper's own ID, and their bodies may cite DOIs of the same journal)
   quality flags (usable, but dirty)
     boilerplate         5+ repeated short lines or bare page numbers (running headers, footers)
     table_residue       10%+ of lines are mostly numbers (table cells in the text)
@@ -196,10 +197,11 @@ def check_paper(doc, listing_abstract=""):
         flags.add("text_mismatch")
     # The abstract the parser found in the file vs the official one (skipped when the export fell back to the
     # official abstract, i.e. both are the same text)
-    own_abs = _content_words(doc.get("abstract"))
+    file_abstract = doc.get("abstract_extracted", doc.get("abstract")) or ""
+    own_abs = _content_words(file_abstract)
     m["abstract_match"] = None
     if len(own_abs) >= 15 and len(abs_words) >= 15 and \
-            " ".join(_WORD.findall((doc.get("abstract") or "").lower())) != " ".join(_WORD.findall(listing_abstract.lower())):
+            " ".join(_WORD.findall(file_abstract.lower())) != " ".join(_WORD.findall(listing_abstract.lower())):
         m["abstract_match"] = round(len(abs_words & own_abs) / len(abs_words), 2)
         if m["abstract_match"] < 0.3:
             flags.add("text_mismatch")
@@ -207,11 +209,13 @@ def check_paper(doc, listing_abstract=""):
     own = (doc.get("doi") or "").lower()
     series = re.match(r"(10\.\d+/[a-z]*)", own)
     foreign = sorted({d.lower().rstrip(".") for d in _DOI.findall(body)} - {own})
-    if series:
+    if series and doc.get("parser") in ("grobid", "pymupdf", "pdf_only", None):
         foreign = [d for d in foreign if d.startswith(series.group(1)) and own not in body.lower()]
         if foreign:
             flags.add("text_mismatch")
-    m["foreign_doi"] = ";".join(foreign[:3]) if series else ""
+    else:
+        foreign = []
+    m["foreign_doi"] = ";".join(foreign[:3])
     if m["boilerplate_lines"] >= 5:
         flags.add("boilerplate")
     if m["numeric_line_share"] >= 0.10 and m["numeric_line_share"] * len(re.split(r"\n+", body)) >= 5:
