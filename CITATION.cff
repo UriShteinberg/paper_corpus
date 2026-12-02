@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "paper_corpus: a configurable scraper for open scientific paper corpora"
+version: 2.0.5
+date-released: 2026-12-02
+license: MIT
+repository-code: "https://github.com/UriShteinberg/paper_corpus"
+authors:
+  - family-names: Shteinberg
+    given-names: Uri
+    affiliation: "Ben-Gurion University of the Negev"
+keywords:
+  - text corpus
+  - web scraping
+  - scientific papers
+  - GROBID
+  - dblp
+  - medical informatics
+  - machine learning

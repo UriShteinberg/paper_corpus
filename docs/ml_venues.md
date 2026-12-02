@@ -56,8 +56,8 @@ then rerun `enumerate` and `fetch`.
 ## 2. Before you start
 
 You need:
-- the new code (`paper_corpus_v2.0.zip`) unpacked over `~/paper_corpus` (section 3),
-- GROBID running (the same one as for the medical corpus: `~/grobid-0.9.1`, `./gradlew run`),
+- the code installed (section 3),
+- GROBID running (docs/grobid_setup.md; for example `~/grobid-0.9.1`, `./gradlew run`),
 - about 3 GB of free disk for 30,000 papers (the PDFs are not kept, only GROBID's output).
 
 `fetch` refuses to start if GROBID is not running (`require_grobid: true`), so you can't build the corpus with
@@ -65,22 +65,16 @@ the weaker PyMuPDF text by mistake.
 
 ---
 
-## 3. Install the new version
+## 3. Install
 
-Open an Ubuntu terminal. Go to your home folder:
+Open an Ubuntu terminal (or any Linux or macOS terminal). Go to your home folder:
 ```bash
 cd ~
 ```
 
-Back up the old code folder (your data lives in `~/mi_corpus`, not here, so this is only the code):
+Download the code:
 ```bash
-cp -r ~/paper_corpus ~/paper_corpus_v1.3_backup
-```
-
-Unpack the new zip over it. Change the path if the zip is somewhere else (`/mnt/c/Users/<you>/Downloads` is
-your Windows Downloads folder):
-```bash
-unzip -o /mnt/c/Users/<you>/Downloads/paper_corpus_v2.0.zip -d ~
+git clone https://github.com/UriShteinberg/paper_corpus.git
 ```
 
 Go into the folder. **Every command below must be run from here**, otherwise Python says "No module named
@@ -89,18 +83,33 @@ paper_corpus":
 cd ~/paper_corpus
 ```
 
-Turn on the Python environment:
+Make a Python environment for it (once):
+```bash
+python3 -m venv .venv
+```
+
+Turn it on (every time you open a new terminal):
 ```bash
 source .venv/bin/activate
 ```
 
-Check the tests (should end with "passed"):
+Install the libraries it needs (once):
+```bash
+pip install -r requirements.txt
+```
+
+Give your email address, sent to Unpaywall as polite identification (once):
+```bash
+echo 'contact_email: "you@university.edu"' > local.yaml
+```
+
+Check that everything works (should end with "passed"):
 ```bash
 python -m pytest -q
 ```
 
-Your `local.yaml` is kept. For this corpus only its `contact_email` and `grobid` settings are used; its paths
-still point at the medical corpus and are ignored here.
+For this corpus only `contact_email`, `grobid` and `brightdata` are taken from `local.yaml`; other overrides
+for it go in `local_ml.yaml`.
 
 ---
 
@@ -165,8 +174,6 @@ dblp names that year's table of contents differently. To fix it:
 
 (If the browser check stops you, it clears by itself in a few seconds; you are a human with a browser.)
 
-Send me the status output either way.
-
 **Step 5d: fetch 200 papers.** With 10 venues the balance gives each about 20.
 ```bash
 python -m paper_corpus fetch --config config_ml.yaml --target 200
@@ -193,15 +200,15 @@ ls ~/paper_corpus/dataset_ml/text/neurips | head
 ```
 Open one in Windows: in File Explorer, go to `\\wsl$\Ubuntu-24.04\home\<you>\paper_corpus\dataset_ml\text\`.
 
-**What to send me:**
-1. the output of both `status` commands,
-2. `work_ml/validation/<newest folder>/summary.md`,
+**What to check:**
+1. the output of both `status` commands: every venue and year should have accepted papers,
+2. `work_ml/validation/<newest folder>/summary.md`: few severe flags,
 3. the failure reasons: run
    ```bash
    sqlite3 work_ml/state.sqlite "SELECT venue, reason, COUNT(*) FROM candidates WHERE status IN ('failed','rejected') GROUP BY venue, reason ORDER BY 3 DESC LIMIT 40"
    ```
    (if it says "command not found": `sudo apt install sqlite3` first)
-4. anything that looks wrong in the papers you opened.
+4. the papers you opened: section headings present, text ending before the appendix.
 
 ---
 

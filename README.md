@@ -1,5 +1,7 @@
 # paper_corpus
 
+[![tests](https://github.com/UriShteinberg/paper_corpus/actions/workflows/tests.yml/badge.svg)](https://github.com/UriShteinberg/paper_corpus/actions/workflows/tests.yml)
+
 A configurable scraper that builds a **plain-text corpus of scientific papers** from open, permitted sources. For each
 venue (journal or conference) it:
 1. Lists every paper.
@@ -8,7 +10,8 @@ venue (journal or conference) it:
 4. Splits it into clean sections (no figures or tables).
 5. Saves it with its metadata and a full record of how each paper was selected.
 
-It was built at BGU (Shapira lab) for the creativity-refinement project. Two configs are included:
+It was built by Uri Shteinberg at Ben-Gurion University of the Negev (Shapira lab) for a project on AI-driven
+scientific creativity, with Claude (Anthropic) as a coding assistant. Two configs are included:
 - `config.yaml` reproduces the November 2026 medical informatics corpus: **10,907 papers from 8 venues, 2020 to
   2026** (Europe PMC listing, PubMed Central XML and proceedings PDFs).
 - `config_ml.yaml` builds a **general ML/AI corpus of about 30,000 papers** from NeurIPS, ICML, ICLR, AAAI, KDD,
@@ -42,6 +45,9 @@ YAML, and adding a new kind of source takes one small plugin class.
 - [Legal and ethical notes](#legal-and-ethical-notes)
 - [Tests](#tests)
 - [Known limitations](#known-limitations)
+- [Data availability](#data-availability)
+- [Version history](#version-history)
+- [License and citation](#license-and-citation)
 
 ---
 
@@ -51,7 +57,7 @@ Requirements: Python 3.10 or newer, Linux, macOS or Windows with WSL, and about 
 including the raw cache. GROBID is optional.
 
 ```bash
-unzip paper_corpus_v2.0.zip && cd paper_corpus
+git clone https://github.com/UriShteinberg/paper_corpus.git && cd paper_corpus
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 echo 'contact_email: "you@university.ac.il"' > local.yaml     # sent to the APIs as polite identification
@@ -445,3 +451,41 @@ directly.
 - **ML corpus: the dblp snapshot is monthly,** so the newest proceedings appear up to a month late.
 - **ML corpus: the appendix cut relies on GROBID's headings.** An appendix without an "Appendix" heading or a
   letter number stays in; `max_pdf_pages` limits how much.
+
+---
+
+## Data availability
+
+The corpora themselves are **not** in this repository, on purpose:
+- **Licenses.** Most papers are free to read but not licensed for redistribution. The papers that are openly
+  licensed carry different licenses (CC BY, CC BY-NC, CC BY-NC-ND), and arXiv papers carry the license each author
+  chose. A public copy of the full texts would redistribute many of them without permission.
+- **Size and permanence.** 30,000 texts take well over a gigabyte, and anything committed to git stays in its
+  history even after it is deleted.
+
+What can be shared, and how to rebuild the rest:
+- **The code and configs** (this repository) rebuild the same corpus: the same seed selects the same papers.
+- **Selection records:** `dataset/provenance/candidates.csv` lists every candidate paper with its identifiers
+  (DOI, PMCID, dblp key), year, and the reason it was kept, excluded or failed. These are bibliographic facts,
+  not paper text; dblp's metadata is CC0.
+- **The dblp snapshot** used for the ML corpus has a DOI (https://doi.org/10.4230/dblp.xml); cite its date.
+- **Validation results** (`summary.md`, scores) describe corpus quality without containing paper text.
+
+If a text release is needed, the safe subset is the openly licensed papers (for example CC BY), with each paper's
+license recorded, published on a data host such as Zenodo or Hugging Face rather than in git.
+
+---
+
+## Version history
+
+Every version is a tagged commit, with what changed and why in its commit message and in **CHANGELOG.md**:
+`v0.5.3` (the original medical informatics scraper, `mi_corpus`), `v1.0.0` (the general, venue-agnostic
+rewrite), `v1.1.0`–`v1.3.0` (validation, parser fixes, GROBID cleaning) and `v2.0.0`–`v2.0.5` (the ML venues).
+Versions before v0.5.3 were not kept; CHANGELOG.md describes them.
+
+---
+
+## License and citation
+
+The code is released under the MIT License (see LICENSE). This covers the code only, not any paper collected
+with it. If you use it, please cite it as described in CITATION.cff.
