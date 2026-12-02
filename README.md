@@ -241,9 +241,13 @@ A second, separate corpus: run every command with `--config config_ml.yaml`. It 
 |---|---|---|---|
 | NeurIPS | dblp | proceedings.neurips.cc, address computed from the paper page | Datasets & Benchmarks track excluded |
 | ICML, UAI, CHIL, ML4H | dblp | PMLR, link read from the paper page (GitHub for newer volumes) | |
-| ICLR | dblp | 2026: proceedings.iclr.cc, address computed; 2020–2025: OpenReview API (CC BY 4.0) | openreview.net refuses scripts |
+| ICLR | dblp | 2026: proceedings.iclr.cc, address computed; 2020–2025: arXiv copy | OpenReview asks programs for a browser check |
 | AAAI | dblp | ojs.aaai.org, link read from the paper page | under 5 pages (student abstracts, demos) excluded |
-| KDD, ICDM, IJCAI | dblp | author copies only (arXiv, repositories, via Unpaywall) | publisher sites blocked until permission |
+| KDD, ICDM, IJCAI | dblp | author copies only (Unpaywall, then arXiv title search) | publisher sites blocked until permission |
+
+Every ML venue ends its `fulltext` chain with `arxiv` (fulltext/arxiv.py): when the official PDF can't be had,
+the arXiv API is searched for the exact title, a hit is accepted only if the first author matches too, and
+its PDF is used (`via: arxiv`), at arXiv's rate of one request every 3 seconds.
 
 How a paper is processed:
 1. **dblp** lists every paper of each proceedings volume (table of contents key such as

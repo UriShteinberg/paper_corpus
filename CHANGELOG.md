@@ -3,6 +3,15 @@
 Each version fixed a real problem met while building the November 2026 corpus. The reasons are kept here because
 they explain most design decisions in the code.
 
+## v2.0.4 (December 2026)
+- **New fetcher `arxiv`** (fulltext/arxiv.py), last in every ML venue's chain: arXiv API title search (exact
+  phrase), accepted only if the title matches and the first author's family name is among the authors, then
+  the PDF from export.arxiv.org (3 s between requests). Marked `via: arxiv`.
+- **ICLR 2020–2025 from arXiv.** OpenReview answers every program, its API servers included, with
+  "ChallengeRequiredError" (a browser check), so OpenReview is blocked in the config and never contacted.
+  The `pdf_url_alternatives` setting from v2.0.3 stays available but is no longer used for ICLR.
+- KDD, ICDM and IJCAI papers without an Unpaywall copy now also get the arXiv search.
+
 ## v2.0.3 (December 2026)
 Fixes from the first ML smoke test (200 papers): every ICLR 2020–2025 and every older PMLR paper failed.
 - **"Not found" no longer skips a whole site.** Newer PMLR volumes keep their PDFs on GitHub, so the computed

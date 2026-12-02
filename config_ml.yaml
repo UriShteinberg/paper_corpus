@@ -79,8 +79,6 @@ rate_limits:
   ojs.aaai.org: 1.0
   raw.githubusercontent.com: 1.0   # PMLR PDFs of newer volumes
   proceedings.iclr.cc: 1.0
-  api2.openreview.net: 1.0
-  api.openreview.net: 1.0
 
 # ----------------------------------------------------------------------------------------------- rules
 # dblp has no abstracts and no publication types, so those checks are off. What is left:
@@ -100,7 +98,7 @@ rules:
 # Shared by every venue below (YAML anchor): GROBID reads only the first pages, appendices are cut.
 _ml_defaults: &ml
   year_rule: pub_year
-  fulltext: [open_pdf]
+  fulltext: [open_pdf, arxiv]   # arxiv: only when the official PDF can't be had (fulltext/arxiv.py)
   main_text_only: true
   max_pdf_pages: 15
 
@@ -136,10 +134,9 @@ venues:
     pdf_url_rewrites:          # 2026 on: proceedings.iclr.cc, laid out like NeurIPS
       - ["/hash/", "/file/"]
       - ["-Abstract-Conference.html", "-Paper-Conference.pdf"]
-    pdf_url_alternatives:      # 2020-2025: OpenReview (CC BY 4.0). openreview.net refuses scripts (403), so
-      # use OpenReview's API servers, its documented route for programs (also used by its Python client)
-      - ['openreview\.net/forum\?id=(.+)$', 'https://api2.openreview.net/pdf?id=\1']
-      - ['openreview\.net/forum\?id=(.+)$', 'https://api.openreview.net/pdf?id=\1']
+    # 2020-2025 are on OpenReview, which (Dec 2026) asks every program, its API included, for a browser
+    # check ("ChallengeRequiredError"). Those years come from arXiv instead (the `arxiv` step).
+    pdf_blocked_hosts: [openreview.net, api.openreview.net, api2.openreview.net]
 
   uai:
     <<: *ml

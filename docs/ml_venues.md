@@ -27,9 +27,14 @@ sections by GROBID. Appendices, checklists, surveys, position papers, tutorials 
    | NeurIPS | proceedings.neurips.cc/…/hash/…-Abstract-Conference.html | same address with `file` and `-Paper-Conference.pdf` |
    | ICML, UAI, CHIL, ML4H | proceedings.mlr.press/v235/abbas24a.html | read from the page (newer volumes keep PDFs on GitHub) |
    | ICLR 2026 | proceedings.iclr.cc/…/hash/…-Abstract-Conference.html | same address with `file` and `-Paper-Conference.pdf` |
-   | ICLR 2020–2025 | openreview.net/forum?id=… | OpenReview's API servers (api2.openreview.net/pdf?id=…); openreview.net itself refuses scripts |
+   | ICLR 2020–2025 | openreview.net/forum?id=… | **arXiv copy**: OpenReview asks every program for a browser check, so it is not contacted |
    | AAAI | ojs.aaai.org/…/article/view/… | read from the page (one extra request) |
-   | KDD, ICDM, IJCAI | the publisher (ACM, IEEE, IJCAI) | **not used**: only free author copies (arXiv, university pages) found through Unpaywall |
+   | KDD, ICDM, IJCAI | the publisher (ACM, IEEE, IJCAI) | **not used**: only free author copies (arXiv, university pages) found through Unpaywall, then an arXiv title search |
+
+   **The arXiv step** (every venue, only when the official PDF can't be had): one search of arXiv's API for
+   the exact title, accepted only if the first author also matches, then the arXiv PDF. arXiv asks for one
+   request every 3 seconds, so each such paper takes about 6 seconds; other venues keep downloading meanwhile.
+   These papers are marked `via: arxiv`.
 
    So for most venues no page is opened at all: the PDF address is computed. That makes it fast and polite.
 3. **Only the first pages are kept** (15 by default, 12 for AAAI). An ML paper has 8–9 pages of main text, then
@@ -251,8 +256,9 @@ echo 'fetch_workers: 2' > local_ml.yaml
   which dblp provides for bulk use; dblp.org's browser check is never bypassed.
 - NeurIPS, PMLR (ICML, UAI, CHIL, ML4H) and AAAI are open access proceedings; ICLR papers on OpenReview are
   CC BY 4.0. Each site gets at most one request per second.
-- arXiv copies are fetched from `export.arxiv.org`, arXiv's address for automated access, one request every
-  3 seconds, as arXiv asks.
+- arXiv copies are found with arXiv's API and fetched from `export.arxiv.org`, arXiv's address for automated
+  access, one request every 3 seconds over one connection, as arXiv asks.
+- OpenReview (ICLR 2020–2025) asks programs for a browser check, so it is not contacted at all.
 - ACM (KDD), IEEE (ICDM) and IJCAI sites are blocked in the config until permission is given. A doi.org link
   that leads to them is not followed either.
 - Only the main text is kept and the corpus is for research use inside the lab.

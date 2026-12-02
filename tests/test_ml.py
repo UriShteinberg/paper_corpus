@@ -247,12 +247,12 @@ def test_pdf_rewrites_per_venue():
     ml = load_config(ROOT / "config_ml.yaml")
     s = open_pdf.settings_for(type("C", (), {"cfg": ml})(), ml["venues"]["iclr"])
 
-    class Page:                        # the forum page itself is tried last, after both API servers
+    class Page:
         def fetch_robust(self, url):
-            return None, url, "blocked_or_failed(status=403)"
+            raise AssertionError("OpenReview asks programs for a browser check: it must not be contacted")
     urls = list(open_pdf.candidate_pdf_urls(Page(), {"landing_url": "https://openreview.net/forum?id=Xy-Z_1"},
                                             "e", s, {}))
-    assert urls == ["https://api2.openreview.net/pdf?id=Xy-Z_1", "https://api.openreview.net/pdf?id=Xy-Z_1"]
+    assert urls == []                                             # -> the arxiv step takes over
 
 
 def test_pmlr_uses_the_paper_page():
@@ -444,3 +444,62 @@ def test_appendix_dropped_and_official_title_kept(cfg, monkeypatch):
     assert out["title"] == meta["title"] and out["title_extracted"].startswith("LEARNING")
     assert out["appendix_sections_dropped"] == 2 and "Additional proofs" not in out["full_text"]
     assert ctx.state.next_pending("neurips", exclude=[row["paper_id"]])["paper_id"] != row["paper_id"]
+
+
+# ---------------------------------------------------------------------------------------------- arXiv fallback
+
+FEED = b"""<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+ <entry><id>http://arxiv.org/abs/1909.00001v3</id><title>Deep Sets for
+   Everything: A Study</title><author><name>Someone Else</name></author></entry>
+ <entry><id>http://arxiv.org/abs/1909.12345v2</id><title>Deep Sets for
+   Everything: A Study</title><author><name>J\xc3\xbcrgen M\xc3\xbcller</name></author>
+   <author><name>Ada Lovelace</name></author></entry>
+</feed>"""
+
+
+def test_arxiv_matching():
+    from paper_corpus.fulltext import arxiv
+    entries = arxiv.parse_feed(FEED)
+    assert [e["id"] for e in entries] == ["1909.00001", "1909.12345"]
+    hit = arxiv.best_match(entries, "Deep sets for everything - a study.", ["Jurgen Muller", "Ada Lovelace"])
+    assert hit["id"] == "1909.12345"                    # same title, but the first entry has the wrong authors
+    assert arxiv.best_match(entries, "Deep Sets for Nothing at All", ["Jurgen Muller"]) is None
+    assert arxiv.best_match(entries, "Deep Sets for Everything: A Study", []) is not None
+    assert arxiv.ArXiv().can_try({"title": "Hi"}, {}) == (False, "no_title")
+
+
+def test_arxiv_fetch_after_open_pdf_misses(cfg, monkeypatch):
+    """ICLR 2021 paper: open_pdf has no allowed address (OpenReview blocked), so arXiv delivers."""
+    asked = []
+
+    class R:
+        ok, status_code, content = True, 200, FEED
+
+    def fake_get(self, url, params=None, **k):
+        asked.append((url, params))
+        return R()
+
+    def fake_fetch(self, url):
+        asked.append((url, None))
+        return (make_pdf(), url, "direct") if url == "https://export.arxiv.org/pdf/1909.12345" else (None, url, "x")
+    from paper_corpus.core.http import Http
+    monkeypatch.setattr(Http, "get", fake_get)
+    monkeypatch.setattr(Http, "fetch_robust", fake_fetch)
+    cfg = with_venues(cfg, {"iclr": {"name": "ICLR", "listing": {"source": "dblp", "toc": ["x{year}"]},
+                                     "fulltext": ["open_pdf", "arxiv"], "year_rule": "pub_year",
+                                     "pdf_blocked_hosts": ["openreview.net"]}},
+                      rules={"require_abstract": False}, min_words=100)
+    ctx = Ctx(cfg)
+    meta = empty_meta(title="Deep Sets for Everything: A Study", authors=["Jürgen Müller"], pub_year=2025,
+                      source_id="conf/iclr/M21", landing_url="https://openreview.net/forum?id=abc")
+    from paper_corpus.fulltext import chain
+    got = None
+    for f in chain(ctx.venues["iclr"]):
+        if f.can_try(meta, ctx.venues["iclr"])[0]:
+            got = f.fetch(ctx, meta, ctx.venues["iclr"])
+            if not hasattr(got, "reason"):
+                break
+    assert got.via == "arxiv" and got.url == "https://arxiv.org/abs/1909.12345"
+    assert asked[0][1]["search_query"] == 'ti:"deep sets for everything a study"'
+    assert not any("openreview" in u for u, _ in asked)

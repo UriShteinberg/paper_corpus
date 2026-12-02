@@ -4,6 +4,7 @@ REGISTRY maps the names used in a venue's `fulltext:` list to fetcher objects. T
 (volumes.py) is separate because it works on books, not on single papers; venues opt in with `volume_files:`.
 """
 
+from .arxiv import ArXiv
 from .base import Fetcher, Got, Miss
 from .elsevier import Elsevier
 from .open_pdf import OpenPDF
@@ -15,6 +16,7 @@ REGISTRY = {
     "pmc": PMC(),
     "elsevier": Elsevier(),
     "open_pdf": OpenPDF(),
+    "arxiv": ArXiv(),
 }
 
 
