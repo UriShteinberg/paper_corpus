@@ -43,7 +43,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="paper_corpus", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=COMMANDS)
-    ap.add_argument("--config", default="config.yaml", help="path to config.yaml (local.yaml is read next to it)")
+    ap.add_argument("--config", default="config.yaml", help="config file: config.yaml (medical) or config_ml.yaml (ML venues); local files are read next to it")
     ap.add_argument("--target", type=int, help="fetch: override target_total (e.g. 12 for a smoke test)")
     ap.add_argument("--retry-failed", action="store_true", help="put failed papers back in the queue first")
     ap.add_argument("--download", action="store_true", help="books: try to download the volume PDFs first")

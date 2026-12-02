@@ -1,0 +1,189 @@
+# paper_corpus configuration: general ML / AI venues (v2.0, December 2026)
+#
+# A second corpus, separate from the medical one in config.yaml. Run every command with --config config_ml.yaml:
+#     python -m paper_corpus enumerate --config config_ml.yaml
+#     python -m paper_corpus fetch --config config_ml.yaml --target 200      # small smoke test first
+#     python -m paper_corpus status --config config_ml.yaml
+#
+# Personal settings: local.yaml gives this config only contact_email, grobid and brightdata (never its paths
+# or venue overrides). To override anything else for this corpus, create local_ml.yaml next to this file.
+#
+# How papers are found and read:
+#   dblp (listing, CC0 metadata) -> the paper's official page -> the PDF (rewritten address, Unpaywall, or the
+#   page's citation_pdf_url) -> first max_pdf_pages pages -> GROBID -> appendix and checklist sections dropped.
+# Details and the smoke test: docs/ml_venues.md
+
+contact_email: "your.name@post.bgu.ac.il"   # sent to Unpaywall as polite identification
+
+corpus:
+  name: Machine learning and AI paper corpus
+  description: >-
+    Main track research papers from general ML/AI venues (NeurIPS, ICML, ICLR, AAAI, KDD, ICDM, IJCAI) and
+    health-ML bridge venues (UAI, CHIL, ML4H), 2020-2026, mostly 2024-2026. Main text only: appendices,
+    checklists and supplementary material are dropped. No surveys, position papers, tutorials or dataset tracks.
+
+years: [2020, 2026]
+target_total: 30000
+seed: 13
+min_words: 1500            # an 8-9 page ML paper has 5,000-8,000 words; below 1,500 something went wrong
+max_failures_before_drop: 40
+audit_sample_size: 30
+keep_raw_cache: true       # keep GROBID's TEI under work_ml/cache/tei (reparse re-reads it, no new GROBID call)
+keep_pdfs: false           # 30,000 PDFs would take ~15 GB; pdf_only papers are still kept for export
+
+# Recent first: about 75% of the papers come from 2024-2026 (see core/pipeline.py, _weighted_order)
+year_weights: {2026: 3, 2025: 3, 2024: 3, 2023: 1, 2022: 1, 2021: 0.5, 2020: 0.5}
+
+fetch_workers: 4           # papers in flight at once; each website is still asked one request at a time
+require_grobid: true       # fetch refuses to start if GROBID is not running (no silent PyMuPDF fallback)
+
+paths:
+  work_dir: ./work_ml
+  dataset_dir: ./dataset_ml
+  books_dir: ./books_ml    # unused here
+
+grobid:
+  url: http://localhost:8070
+  workers: 4
+  timeout: 180
+
+brightdata:
+  max_requests_per_run: 0  # never used for this corpus
+
+pdf:
+  use_unpaywall: true      # only papers with a DOI (AAAI, KDD, ICDM, IJCAI); finds arXiv and repository copies
+  use_landing_page: true
+  blocked_hosts:
+    - pmc.ncbi.nlm.nih.gov
+    - www.ncbi.nlm.nih.gov
+    - europepmc.org
+    - ieeexplore.ieee.org      # IEEE (ICDM): paywalled and its terms forbid automated download; author copies only
+    - dl.acm.org               # ACM (KDD): remove this line only after ACM / the BGU library gives permission
+    - www.ijcai.org            # IJCAI: "all rights reserved"; remove these two lines only after IJCAI agrees
+    - ijcai.org
+
+rate_limits:
+  default: 1.0
+  dblp.org: 1.0
+  api.unpaywall.org: 0.2
+  export.arxiv.org: 3.0        # arXiv's rule: one request every 3 seconds (arxiv.org links are sent here)
+  proceedings.neurips.cc: 1.0
+  proceedings.mlr.press: 1.0
+  openreview.net: 1.0
+  ojs.aaai.org: 1.0
+
+# ----------------------------------------------------------------------------------------------- rules
+# dblp has no abstracts and no publication types, so those checks are off. What is left:
+#   title_deny            surveys, reviews, position papers, tutorials (checked on the dblp title)
+#   exclude_url_pattern   non-research tracks recognisable from the paper's address
+#   min_pages (venues)    student abstracts, demos and short papers (AAAI, KDD, ICDM)
+#   min_words             after GROBID, on the main text without appendix
+rules:
+  exclude_pub_types: []
+  exclude_article_types: []
+  subject_deny: '(?!)'                    # never matches: GROBID gives no publisher subjects
+  require_abstract: false
+  title_deny: '\b(survey (of|on|for)|systematic review|scoping review|literature review|meta-analys[ie]s|tutorial (on|for)|overview of)\b|^position( paper)?:|:\s*an? (brief |comprehensive |critical )?(review|survey|tutorial)\b|^an? (brief |comprehensive |critical )?(review|survey|tutorial) (of|on)\b|\b(erratum|corrigendum|retraction)\b'
+  exclude_url_pattern: '(Datasets_and_Benchmarks|datasets_benchmarks|/demo/|student[-_]abstract)'
+
+# ----------------------------------------------------------------------------------------------- venues
+# Shared by every venue below (YAML anchor): GROBID reads only the first pages, appendices are cut.
+_ml_defaults: &ml
+  year_rule: pub_year
+  fulltext: [open_pdf]
+  main_text_only: true
+  max_pdf_pages: 15
+
+venues:
+
+  # --- PDF address is computed from the official page: no extra request per paper -----------------------
+  neurips:
+    <<: *ml
+    name: NeurIPS
+    listing:
+      source: dblp
+      toc: ["db/conf/nips/neurips{year}.bht"]
+    pdf_url_rewrites:          # .../hash/<id>-Abstract-Conference.html -> .../file/<id>-Paper-Conference.pdf
+      - ["/hash/", "/file/"]
+      - ["-Abstract-Conference.html", "-Paper-Conference.pdf"]
+      - ["-Abstract.html", "-Paper.pdf"]
+
+  icml:
+    <<: *ml
+    name: ICML
+    listing:
+      source: dblp
+      toc: ["db/conf/icml/icml{year}.bht"]
+    pdf_url_rewrites: &pmlr    # .../v235/abbas24a.html -> .../v235/abbas24a/abbas24a.pdf
+      - ['re:^(https?://proceedings\.mlr\.press/v\d+/)([^/]+)\.html$', '\1\2/\2.pdf']
+
+  iclr:
+    <<: *ml
+    name: ICLR
+    listing:
+      source: dblp
+      toc: ["db/conf/iclr/iclr{year}.bht"]
+    pdf_url_rewrites:          # OpenReview, CC BY 4.0
+      - ["openreview.net/forum?id=", "openreview.net/pdf?id="]
+
+  uai:
+    <<: *ml
+    name: UAI
+    listing:
+      source: dblp
+      toc: ["db/conf/uai/uai{year}.bht"]
+    pdf_url_rewrites: *pmlr
+
+  chil:
+    <<: *ml
+    name: CHIL (Conference on Health, Inference, and Learning)
+    listing:
+      source: dblp
+      toc: ["db/conf/chil/chil{year}.bht"]
+    pdf_url_rewrites: *pmlr
+
+  ml4h:
+    <<: *ml
+    name: ML4H (Machine Learning for Health)
+    listing:
+      source: dblp
+      toc: ["db/conf/ml4h/ml4h{year}.bht"]
+    pdf_url_rewrites: *pmlr
+
+  # --- PDF address read from the official page (one extra request per paper) ---------------------------
+  aaai:
+    <<: *ml
+    name: AAAI
+    max_pdf_pages: 12          # 7 pages + references
+    min_pages: 5               # student abstracts (2 pages) and demos (3-4 pages) share the proceedings
+    listing:
+      source: dblp
+      toc: ["db/conf/aaai/aaai{year}.bht"]
+
+  # --- Author copies only (arXiv, university repositories, via Unpaywall) until permission ------------
+  kdd:
+    <<: *ml
+    pdf_use_landing_page: false   # the official page is the blocked publisher; Unpaywall author copies only
+    name: KDD
+    min_pages: 6
+    listing:
+      source: dblp
+      toc: ["db/conf/kdd/kdd{year}.bht", "db/conf/kdd/kdd{year}-1.bht", "db/conf/kdd/kdd{year}-2.bht"]
+
+  icdm:
+    <<: *ml
+    pdf_use_landing_page: false   # the official page is the blocked publisher; Unpaywall author copies only
+    name: ICDM
+    min_pages: 6               # regular papers are 10 pages, short papers 6; 4-5 page entries are workshop/PhD forum
+    listing:
+      source: dblp
+      toc: ["db/conf/icdm/icdm{year}.bht"]
+
+  ijcai:
+    <<: *ml
+    pdf_use_landing_page: false   # the official page is the blocked publisher; Unpaywall author copies only
+    name: IJCAI
+    min_pages: 5
+    listing:
+      source: dblp
+      toc: ["db/conf/ijcai/ijcai{year}.bht"]

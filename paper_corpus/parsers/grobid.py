@@ -130,7 +130,10 @@ def parse(tei_bytes):
                     paras += ["- " + text_of(i) for i in c.findall("item")]
             paras = [p for p in paras if p]
             if heading or paras:
-                doc["sections"].append({"heading": heading, "level": level, "text": "\n\n".join(paras)})
+                sec = {"heading": heading, "level": level, "text": "\n\n".join(paras)}
+                if n:
+                    sec["number"] = n.rstrip(".")        # e.g. "2.1" or "A.3": used to recognise appendices
+                doc["sections"].append(sec)
     for b in root.findall(".//back//listBibl/biblStruct"):
         raw = b.find("note[@type='raw_reference']")
         t = text_of(raw) if raw is not None else norm(" ".join(x.strip() for x in b.itertext() if x.strip()))

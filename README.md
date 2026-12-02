@@ -8,10 +8,15 @@ venue (journal or conference) it:
 4. Splits it into clean sections (no figures or tables).
 5. Saves it with its metadata and a full record of how each paper was selected.
 
-It was built at BGU (Shapira lab) for the creativity-refinement project. The included `config.yaml` reproduces the
-November 2026 medical informatics corpus: **10,907 papers from 8 venues, 2020 to 2026**. The code itself doesn't
-depend on any venue. Adding a journal that an existing source covers takes a few lines of YAML, and adding a new
-kind of source (e.g. OpenReview for ML conferences) takes one small plugin class.
+It was built at BGU (Shapira lab) for the creativity-refinement project. Two configs are included:
+- `config.yaml` reproduces the November 2026 medical informatics corpus: **10,907 papers from 8 venues, 2020 to
+  2026** (Europe PMC listing, PubMed Central XML and proceedings PDFs).
+- `config_ml.yaml` builds a **general ML/AI corpus of about 30,000 papers** from NeurIPS, ICML, ICLR, AAAI, KDD,
+  ICDM, IJCAI, UAI, CHIL and ML4H, mostly 2024 to 2026 (dblp listing, PDFs from the official proceedings, GROBID).
+  See [The ML venues](#the-ml-venues-in-config_mlyaml).
+
+The code itself doesn't depend on any venue. Adding a venue that an existing source covers takes a few lines of
+YAML, and adding a new kind of source takes one small plugin class.
 
 **Design principles**
 - **Only open, permitted routes.** It uses official APIs and open access copies only. It never scrapes paywalled
@@ -28,6 +33,7 @@ kind of source (e.g. OpenReview for ML conferences) takes one small plugin class
 - [Project layout](#project-layout)
 - [Configuration](#configuration)
 - [The venues in config.yaml](#the-venues-in-configyaml)
+- [The ML venues in config_ml.yaml](#the-ml-venues-in-config_mlyaml)
 - [Adding venues](#adding-venues)
 - [Better PDF text with GROBID](#better-pdf-text-with-grobid)
 - [Output](#output)
@@ -45,7 +51,7 @@ Requirements: Python 3.10 or newer, Linux, macOS or Windows with WSL, and about 
 including the raw cache. GROBID is optional.
 
 ```bash
-unzip paper_corpus_v1.3.zip && cd paper_corpus
+unzip paper_corpus_v2.0.zip && cd paper_corpus
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 echo 'contact_email: "you@university.ac.il"' > local.yaml     # sent to the APIs as polite identification
@@ -225,15 +231,48 @@ from its metadata and the DOI printed on its first page, and every cut is verifi
 
 ---
 
+## The ML venues in config_ml.yaml
+
+A second, separate corpus: run every command with `--config config_ml.yaml`. It uses its own folders
+(`work_ml/`, `dataset_ml/`); from `local.yaml` it takes only `contact_email`, `grobid` and `brightdata`, and
+`local_ml.yaml` can override anything else. Step-by-step guide with a smoke test: **docs/ml_venues.md**.
+
+| Venue | Listing | PDF | Notes |
+|---|---|---|---|
+| NeurIPS | dblp | proceedings.neurips.cc, address computed from the paper page | Datasets & Benchmarks track excluded |
+| ICML, UAI, CHIL, ML4H | dblp | proceedings.mlr.press (PMLR), address computed | |
+| ICLR | dblp | openreview.net/pdf (CC BY 4.0), address computed | |
+| AAAI | dblp | ojs.aaai.org, link read from the paper page | under 5 pages (student abstracts, demos) excluded |
+| KDD, ICDM, IJCAI | dblp | author copies only (arXiv, repositories, via Unpaywall) | publisher sites blocked until permission |
+
+How a paper is processed:
+1. **dblp** lists every paper of each proceedings volume (table of contents key such as
+   `db/conf/icml/icml{year}.bht`). dblp metadata is CC0; it has no abstracts.
+2. **Rules on the dblp record:** title rules (surveys, reviews, position papers, tutorials), `exclude_url_pattern`
+   on the paper page address (non-research tracks), `min_pages`.
+3. **Recent first:** `year_weights` orders each venue's queue so about 75% of the papers come from 2024–2026.
+4. **PDF:** `pdf_url_rewrites` turn the paper page address into the PDF address (plain or `re:` regular
+   expression rules); otherwise Unpaywall and the page's `citation_pdf_url`. arXiv links go to export.arxiv.org.
+5. **Main text only:** the PDF is cut to `max_pdf_pages` before GROBID, and `main_text_only` drops sections from
+   the first appendix on ("Appendix", "Supplementary", "Paper Checklist", or letter-numbered sections).
+6. **Parallel and polite:** `fetch_workers` papers are in flight at once, but each website still gets one request
+   at a time at its rate limit. `require_grobid: true` stops `fetch` if GROBID is down. `keep_pdfs: false`
+   keeps GROBID's TEI instead of the PDFs (about 15 GB saved).
+
+---
+
 ## Adding venues
 
-There are three levels, from no code to one small class. See **docs/adding_a_source.md** for worked examples.
+There are four levels, from no code to one small class. See **docs/adding_a_source.md** for worked examples.
 
 1. **Another journal that Europe PMC and PubMed Central cover: YAML only.** Copy a journal block and change the
    key, name and `query` (an ISSN query such as `ISSN:"1234-5678"` also works). Run `enumerate` and `status`.
 2. **A site that serves PDFs at a predictable address: YAML only.** Use `fulltext: [open_pdf]` with a
    `pdf_url_patterns` entry.
-3. **A new kind of source** (OpenReview, ACL Anthology, arXiv, a publisher API): write a listing source
+3. **A computer science conference that dblp covers: YAML only.** Use `listing: {source: dblp, toc: [...]}` and
+   `fulltext: [open_pdf]`, with `pdf_url_rewrites` if the PDF address follows from the paper page address
+   (see config_ml.yaml).
+4. **A new kind of source** (OpenReview, ACL Anthology, arXiv, a publisher API): write a listing source
    (`sources/_template.py`) and, if needed, a fetcher (`fulltext/_template.py`), register each in one line, and add
    an offline test. The pipeline, rules, state, export and provenance need no changes.
    `tests/test_plugins.py` runs a fake ML conference through the whole pipeline this way.
@@ -391,5 +430,11 @@ directly.
 - **The eligibility filters have not been audited yet**; `provenance/audit_sample.csv` is set up for that. A few
   reviews or opinion pieces may remain.
 - **Europe PMC indexing is uneven:** 2026 is partial, and JMIR Medical Informatics 2023 looks low in the index.
-- **Only one listing source (Europe PMC) is implemented.** ML and AI venues need new sources, which the plugin
-  structure is designed for.
+- **Two listing sources are implemented:** Europe PMC and dblp. Others (OpenReview directly, ACL Anthology) need a
+  plugin.
+- **ML corpus: KDD, ICDM and IJCAI have author copies only** until ACM, IEEE and IJCAI give permission, so they are
+  smaller and biased towards papers whose authors posted them on arXiv.
+- **ML corpus: dblp table of contents keys are guessed by pattern.** A venue or year with 0 rows after `enumerate`
+  needs its key added by hand (docs/ml_venues.md, step 5b).
+- **ML corpus: the appendix cut relies on GROBID's headings.** An appendix without an "Appendix" heading or a
+  letter number stays in; `max_pdf_pages` limits how much.

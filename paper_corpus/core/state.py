@@ -78,11 +78,16 @@ class State:
         return [(r["paper_id"], r["year"]) for r in self.db.execute(
             "SELECT paper_id, year FROM candidates WHERE venue=? AND eligible=1", (venue,))]
 
-    def next_pending(self, venue):
-        """The next paper to download for a venue: eligible, still pending, lowest rank. None when done."""
-        return self.db.execute(
-            "SELECT * FROM candidates WHERE venue=? AND eligible=1 AND status='pending' ORDER BY rank LIMIT 1",
-            (venue,)).fetchone()
+    def next_pending(self, venue, exclude=()):
+        """The next paper to download for a venue: eligible, still pending, lowest rank. None when done.
+
+        `exclude`: paper IDs already being processed (parallel fetch), skipped here.
+        """
+        ex = list(exclude)
+        q = "SELECT * FROM candidates WHERE venue=? AND eligible=1 AND status='pending'"
+        if ex:
+            q += f" AND paper_id NOT IN ({','.join('?' * len(ex))})"
+        return self.db.execute(q + " ORDER BY rank LIMIT 1", (venue, *ex)).fetchone()
 
     def get(self, pid):
         """One row by paper_id, or None."""

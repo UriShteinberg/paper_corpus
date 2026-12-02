@@ -12,6 +12,7 @@ It does four jobs so that no source has to:
 
 import logging
 import os
+import threading
 import time
 from collections import Counter
 from urllib.parse import urlparse
@@ -42,16 +43,25 @@ class Http:
         self.bd_max = brightdata_max
         self.unlocker_calls = 0
         self.host_blocks = Counter()
+        self._locks = {}
+        self._locks_guard = threading.Lock()
 
     # ---------- basics ----------
     def _wait(self, url):
-        """Sleep just long enough to respect this host's minimum interval between requests."""
+        """Sleep just long enough to respect this host's minimum interval between requests.
+
+        Thread-safe: with parallel workers, requests to the SAME host still go out one interval apart,
+        while different hosts proceed in parallel.
+        """
         host = urlparse(url).netloc
-        interval = float(self.rate_limits.get(host, self.default_interval))
-        dt = time.monotonic() - self._last.get(host, 0.0)
-        if dt < interval:
-            time.sleep(interval - dt)
-        self._last[host] = time.monotonic()
+        with self._locks_guard:
+            lock = self._locks.setdefault(host, threading.Lock())
+        with lock:
+            interval = float(self.rate_limits.get(host, self.default_interval))
+            dt = time.monotonic() - self._last.get(host, 0.0)
+            if dt < interval:
+                time.sleep(interval - dt)
+            self._last[host] = time.monotonic()
 
     def get(self, url, params=None, retries=4, headers=None, timeout=None):
         """GET with retries on network errors, 429 and 5xx. Returns the Response, or None if nothing arrived.

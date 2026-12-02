@@ -1,0 +1,303 @@
+"""The ML venues phase (v2.0): dblp listing, PDF address rewrites, recent-first ranking, appendix cut,
+track exclusion, page limit, per-config local files and the parallel fetch. All offline."""
+
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from conftest import with_venues
+from data import LOREM, make_pdf
+from paper_corpus.config import load_config
+from paper_corpus.core import pipeline
+from paper_corpus.core.context import Ctx
+from paper_corpus.core.records import empty_meta
+from paper_corpus.core.rules import effective_rules, prefilter
+from paper_corpus.fulltext import open_pdf
+from paper_corpus.parsers import first_pages
+from paper_corpus.sources import REGISTRY, SearchIncomplete, dblp
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def dblp_hit(i, year=2024, venue="NeurIPS", ee=None, **extra):
+    return {"info": {"key": f"conf/nips/Paper{year}_{i}", "title": f"Learning thing {i}.", "year": str(year),
+                     "authors": {"author": [{"text": "Wei Wang 0001"}, {"text": "Ada Lovelace"}]},
+                     "venue": venue, "type": "Conference and Workshop Papers", "access": "open",
+                     "ee": ee or f"https://proceedings.neurips.cc/paper_files/paper/{year}/hash/h{i}-Abstract-Conference.html",
+                     **extra}}
+
+
+class PagedHttp:
+    """Fake dblp API: serves `hits` in pages of `page`; `fail_at` offset returns None."""
+
+    def __init__(self, hits, page=1000, fail_at=None, total=None):
+        self.hits, self.page, self.fail_at, self.total, self.calls = hits, page, fail_at, total, []
+
+    def get_json(self, url, params=None, timeout=None):
+        f = params["f"]
+        self.calls.append((params["q"], f))
+        if f == self.fail_at:
+            return None
+        part = self.hits[f:f + self.page]
+        return {"result": {"hits": {"@total": str(self.total if self.total is not None else len(self.hits)),
+                                    "hit": part}}}
+
+
+# ---------------------------------------------------------------------------------------------- dblp
+
+def test_dblp_normalize():
+    info = dblp_hit(1, ee=["https://doi.org/10.1609/aaai.v38i1.1", "https://ojs.aaai.org/index.php/AAAI/article/view/1"],
+                    doi="10.1609/AAAI.V38I1.1", pages="10-18")["info"]
+    m = dblp.normalize(info, "AAAI")
+    assert m["title"] == "Learning thing 1"                      # dblp's trailing period removed
+    assert m["authors"] == ["Wei Wang", "Ada Lovelace"]          # disambiguation number removed
+    assert m["doi"] == "10.1609/aaai.v38i1.1" and m["pub_year"] == 2024 and m["pages"] == "10-18"
+    assert m["landing_url"] == "https://ojs.aaai.org/index.php/AAAI/article/view/1"   # the non-doi.org link wins
+    assert m["source_id"] == "conf/nips/Paper2024_1"
+
+
+def test_dblp_pagination_and_completeness():
+    hits = [dblp_hit(i) for i in range(2500)]
+    h = PagedHttp(hits)
+    got = dblp.search_toc(h, "db/conf/nips/neurips2024.bht")
+    assert len(got) == 2500 and [c[1] for c in h.calls] == [0, 1000, 2000]
+    assert h.calls[0][0] == "toc:db/conf/nips/neurips2024.bht:"
+    with pytest.raises(SearchIncomplete):
+        dblp.search_toc(PagedHttp(hits, fail_at=1000), "x")
+    with pytest.raises(SearchIncomplete):
+        dblp.search_toc(PagedHttp(hits[:900], total=950), "x")
+    assert dblp.search_toc(PagedHttp([]), "missing") == []      # a key that does not exist: no papers, no error
+
+
+def test_dblp_search_skips_front_matter_and_dedupes(monkeypatch):
+    def fake_toc(http, toc, desc=""):
+        year = int(toc[-8:-4])
+        out = [dblp_hit(i, year)["info"] for i in range(3)]
+        out.append({"key": f"conf/nips/{year}", "title": f"Proceedings of NeurIPS {year}", "type": "Editorship"})
+        out.append({"key": "fm", "title": "Front Matter", "year": str(year)})
+        return out + [dblp_hit(0, year)["info"]]                  # duplicate key
+    monkeypatch.setattr(dblp, "search_toc", fake_toc)
+    venue = {"name": "NeurIPS", "listing": {"source": "dblp", "toc": ["db/conf/nips/neurips{year}.bht"]}}
+    from types import SimpleNamespace
+    metas = list(REGISTRY["dblp"].search(SimpleNamespace(http=None), "neurips", venue, (2024, 2025)))
+    assert len(metas) == 6 and {m["pub_year"] for m in metas} == {2024, 2025}
+
+
+def test_dblp_config_check():
+    with pytest.raises(ValueError, match="toc"):
+        REGISTRY["dblp"].check_config("x", {"source": "dblp", "toc": ["db/conf/icml/icml2024.bht"]})
+
+
+# ---------------------------------------------------------------------------------------------- config
+
+def test_ml_config_loads_and_ignores_medical_local(tmp_path):
+    for name in ("config_ml.yaml", "config.yaml"):
+        (tmp_path / name).write_text((ROOT / name).read_text())
+    (tmp_path / "local.yaml").write_text(
+        "contact_email: me@bgu.ac.il\npaths: {work_dir: /old/work}\ngrobid: {workers: 2}\n")
+    ml = load_config(tmp_path / "config_ml.yaml")
+    assert ml["contact_email"] == "me@bgu.ac.il" and ml["grobid"]["workers"] == 2
+    assert ml["paths"]["work_dir"] == "./work_ml"                 # the medical path did not leak in
+    assert load_config(tmp_path / "config.yaml")["paths"]["work_dir"] == "/old/work"
+    (tmp_path / "local_ml.yaml").write_text("target_total: 50\n")
+    assert load_config(tmp_path / "config_ml.yaml")["target_total"] == 50
+    assert set(ml["venues"]) == {"neurips", "icml", "iclr", "uai", "chil", "ml4h", "aaai", "kdd", "icdm", "ijcai"}
+    assert all(v["listing"]["source"] == "dblp" and v["main_text_only"] for v in ml["venues"].values())
+
+
+def test_ml_rules():
+    ml = load_config(ROOT / "config_ml.yaml")
+    venue = ml["venues"]["neurips"]
+    rules = effective_rules(ml, venue)
+    fetchers = [open_pdf.OpenPDF()]
+
+    def check(**kw):
+        meta = empty_meta(pub_year=2024, landing_url="https://proceedings.neurips.cc/x/hash/a-Abstract-Conference.html",
+                          title="Deep sets")
+        meta.update(kw)
+        return prefilter(meta, venue, ml["years"], rules, fetchers)[:2]
+    assert check() == (True, "")                                  # no abstract needed: dblp has none
+    assert check(title="A Survey on Graph Learning")[1] == "title_says_review"
+    assert check(title="Position: Benchmarks are broken")[1] == "title_says_review"
+    assert check(landing_url="https://proceedings.neurips.cc/x/hash/a-Abstract-Datasets_and_Benchmarks_Track.html")[1] \
+        == "excluded_track"
+    aaai = ml["venues"]["aaai"]
+    meta = empty_meta(pub_year=2025, pages="23-24", title="Student abstract thing", doi="10.1609/aaai.v39i1.1")
+    assert prefilter(meta, aaai, ml["years"], effective_rules(ml, aaai), fetchers)[1] == "short_2_pages"
+
+
+# ---------------------------------------------------------------------------------------------- PDF addresses
+
+class NoNetwork:
+    def get_json(self, *a, **k):
+        raise AssertionError("no network expected")
+
+
+def first_url(venue_key, landing, doi=None):
+    ml = load_config(ROOT / "config_ml.yaml")
+    ctx = type("C", (), {"cfg": ml})()
+    s = open_pdf.settings_for(ctx, ml["venues"][venue_key])
+    return next(open_pdf.candidate_pdf_urls(NoNetwork(), {"landing_url": landing, "doi": doi}, "e", s, {}))
+
+
+def test_pdf_rewrites_per_venue():
+    assert first_url("neurips", "https://proceedings.neurips.cc/paper_files/paper/2024/hash/abc-Abstract-Conference.html") \
+        == "https://proceedings.neurips.cc/paper_files/paper/2024/file/abc-Paper-Conference.pdf"
+    assert first_url("neurips", "https://proceedings.neurips.cc/paper/2020/hash/abc-Abstract.html") \
+        == "https://proceedings.neurips.cc/paper/2020/file/abc-Paper.pdf"
+    assert first_url("icml", "https://proceedings.mlr.press/v235/abbas24a.html") \
+        == "https://proceedings.mlr.press/v235/abbas24a/abbas24a.pdf"
+    assert first_url("chil", "https://proceedings.mlr.press/v248/lee24a.html") \
+        == "https://proceedings.mlr.press/v248/lee24a/lee24a.pdf"
+    assert first_url("iclr", "https://openreview.net/forum?id=XyZ") == "https://openreview.net/pdf?id=XyZ"
+
+
+def test_blocked_publishers_are_never_asked():
+    ml = load_config(ROOT / "config_ml.yaml")
+    ctx = type("C", (), {"cfg": ml})()
+
+    class H:
+        def get_json(self, url, params=None):
+            return {"oa_locations": [{"url_for_pdf": "https://www.ijcai.org/proceedings/2024/0001.pdf"},
+                                     {"url_for_pdf": "https://arxiv.org/pdf/2401.00001"}]}
+
+        def fetch_robust(self, *a, **k):
+            raise AssertionError("the IJCAI page (or its doi.org link) must not be opened")
+    s = open_pdf.settings_for(ctx, ml["venues"]["ijcai"])
+    urls = list(open_pdf.candidate_pdf_urls(H(), {"doi": "10.24963/ijcai.2024/1",
+                                                  "landing_url": "https://www.ijcai.org/proceedings/2024/1"}, "e", s, {}))
+    assert urls == ["https://export.arxiv.org/pdf/2401.00001"]    # arXiv author copy, via arXiv's robot address
+    s["use_landing_page"] = True                                  # even with landing pages on, no doi.org detour
+    assert list(open_pdf.candidate_pdf_urls(H(), {"doi": "10.24963/ijcai.2024/1",
+                                                  "landing_url": "https://www.ijcai.org/proceedings/2024/1"}, "e", s, {})) \
+        == ["https://export.arxiv.org/pdf/2401.00001"]
+
+
+# ---------------------------------------------------------------------------------------------- ranking
+
+def test_year_weights_put_recent_years_first(cfg):
+    cfg = with_venues(cfg, {"v": {"name": "V", "listing": {"source": "europepmc", "query": "V"},
+                                  "fulltext": ["open_pdf"], "year_rule": "pub_year"}},
+                      year_weights={2026: 3, 2025: 3, 2024: 3, 2023: 1, 2022: 1, 2021: 0.5, 2020: 0.5})
+    ctx = Ctx(cfg)
+    by_year = {y: [f"p{y}_{i}" for i in range(400)] for y in range(2020, 2027)}
+    ranks = pipeline._weighted_order(by_year, cfg["year_weights"], 1)
+    first = sorted(ranks, key=ranks.get)[:1200]
+    share = sum(p[1:5] in ("2024", "2025", "2026") for p in first) / len(first)
+    assert 0.72 <= share <= 0.78
+    assert len(ranks) == 2800 and sorted(ranks.values()) == list(range(2800))   # every paper ranked once
+    small = pipeline._weighted_order({2026: ["a"], 2020: [f"b{i}" for i in range(5)]}, {2026: 3, 2020: 0.5}, 1)
+    assert sorted(small, key=small.get)[0] == "a" and len(small) == 6           # small years run out gracefully
+    ctx.close() if hasattr(ctx, "close") else None
+
+
+# ---------------------------------------------------------------------------------------------- main text only
+
+def sec(h, n=None, text="words " * 50):
+    s = {"heading": h, "level": 1, "text": text}
+    if n:
+        s["number"] = n
+    return s
+
+
+def test_cut_appendix():
+    body = [sec("Introduction", "1"), sec("Method", "2"), sec("Experiments", "3"), sec("Conclusion", "4")]
+    kept, n = pipeline.cut_appendix(body + [sec("Proofs", "A"), sec("More results", "B.1")])
+    assert [s["heading"] for s in kept] == ["Introduction", "Method", "Experiments", "Conclusion"] and n == 2
+    kept, n = pipeline.cut_appendix(body + [sec("NeurIPS Paper Checklist"), sec("Answer: [Yes]")])
+    assert len(kept) == 4 and n == 2
+    kept, n = pipeline.cut_appendix(body + [sec("Appendix")])
+    assert n == 1
+    kept, n = pipeline.cut_appendix([sec("Abstract"), sec("Appendix of related work"), sec("Method")])
+    assert n == 0                                                    # never cuts the first two sections
+    assert pipeline.cut_appendix(body) == (body, 0)
+
+
+def test_first_pages():
+    import pymupdf
+    d = pymupdf.open()
+    for _ in range(20):
+        d.new_page()
+    pdf = d.tobytes()
+    assert len(pymupdf.open(stream=first_pages(pdf, 15), filetype="pdf")) == 15
+    assert first_pages(pdf, None) is pdf and first_pages(pdf, 30) is pdf
+    assert first_pages(b"not a pdf", 3) == b"not a pdf"
+
+
+# ---------------------------------------------------------------------------------------------- end to end
+
+def ml_cfg(cfg, **extra):
+    return with_venues(cfg, {
+        "neurips": {"name": "NeurIPS", "listing": {"source": "dblp", "toc": ["db/conf/nips/neurips{year}.bht"]},
+                    "fulltext": ["open_pdf"], "year_rule": "pub_year", "main_text_only": True, "max_pdf_pages": 15,
+                    "pdf_url_rewrites": [["/hash/", "/file/"], ["-Abstract-Conference.html", "-Paper-Conference.pdf"]]},
+        "chil": {"name": "CHIL", "listing": {"source": "dblp", "toc": ["db/conf/chil/chil{year}.bht"]},
+                 "fulltext": ["open_pdf"], "year_rule": "pub_year", "main_text_only": True}},
+        rules={"require_abstract": False, "exclude_url_pattern": "Datasets_and_Benchmarks"},
+        min_words=300, **extra)
+
+
+def fake_dblp(monkeypatch):
+    def fake_toc(http, toc, desc=""):
+        year = int(toc[-8:-4])
+        n = 30 if "nips" in toc else 2
+        out = [dblp_hit(i, year)["info"] for i in range(n)]
+        for o in out:
+            o["key"] = toc.split("/")[2] + o["key"]
+        out[0]["ee"] = out[0]["ee"].replace("Conference", "Datasets_and_Benchmarks")
+        return out
+    monkeypatch.setattr(dblp, "search_toc", fake_toc)
+
+
+def test_ml_end_to_end_parallel(cfg, monkeypatch):
+    fake_dblp(monkeypatch)
+    asked = []
+
+    def fake_get_pdf(http, meta, email, s, misses):
+        url = (next(open_pdf.candidate_pdf_urls(http, meta, email, s, misses)) if s["rewrites"]
+               else meta["landing_url"])
+        if s["rewrites"]:
+            asked.append(url)
+        if meta["title"].endswith(" 7"):
+            return None, None, "http_404"
+        return make_pdf(), url, "direct"
+    monkeypatch.setattr(open_pdf, "get_pdf", fake_get_pdf)
+    cfg = ml_cfg(cfg, target_total=20, fetch_workers=3, keep_pdfs=False,
+                 year_weights={2026: 3, 2025: 3, 2024: 1})
+    ctx = Ctx(cfg)
+    pipeline.enumerate_candidates(ctx)
+    assert ctx.state.count("neurips") == 90 and ctx.state.count("neurips", eligible=1) == 87   # 3 D&B excluded
+    pipeline.fetch(ctx)
+    acc = Counter(r["venue"] for r in ctx.state.rows("accepted"))
+    assert sum(acc.values()) == 20 and acc["chil"] == 3                       # CHIL runs out (3 eligible), NeurIPS fills up
+    assert all("/file/" in u and u.endswith("-Paper-Conference.pdf") for u in asked) and asked
+    assert not list((ctx.work / "cache/pdf").glob("*.pdf"))                   # keep_pdfs: false
+    years = Counter(r["year"] for r in ctx.state.rows("accepted") if r["venue"] == "neurips")
+    assert years[2024] <= 3                                                   # recent years first
+    pipeline.fetch(ctx, target=25)                                            # resumable
+    assert ctx.state.count(status="accepted") == 25
+
+
+def test_require_grobid(cfg):
+    ctx = Ctx(ml_cfg(cfg, require_grobid=True))
+    with pytest.raises(SystemExit, match="GROBID is not running"):
+        pipeline.fetch(ctx)
+
+
+def test_appendix_dropped_and_official_title_kept(cfg, monkeypatch):
+    fake_dblp(monkeypatch)
+    ctx = Ctx(ml_cfg(cfg))
+    pipeline.enumerate_candidates(ctx)
+    row = ctx.state.next_pending("neurips")
+    import json
+    meta = json.loads(row["meta_json"])
+    doc = {"title": "LEARNING THING (garbled by GROBID)", "abstract": "We learn things.",
+           "sections": [sec("Introduction", "1", LOREM), sec("Method", "2", LOREM), sec("Results", "3", LOREM),
+                        sec("Additional proofs", "A", LOREM * 5), sec("NeurIPS Paper Checklist", None, LOREM)],
+           "references": ["[1] x"]}
+    status, reason, parser, via, out = pipeline.finalize(ctx, row, meta, ctx.venues["neurips"], doc, "grobid", "direct")
+    assert status == "accepted"
+    assert out["title"] == meta["title"] and out["title_extracted"].startswith("LEARNING")
+    assert out["appendix_sections_dropped"] == 2 and "Additional proofs" not in out["full_text"]
+    assert ctx.state.next_pending("neurips", exclude=[row["paper_id"]])["paper_id"] != row["paper_id"]

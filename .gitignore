@@ -5,3 +5,7 @@ local.yaml
 .venv/
 __pycache__/
 .pytest_cache/
+work_ml/
+dataset_ml/
+books_ml/
+local_*.yaml

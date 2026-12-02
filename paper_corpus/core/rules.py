@@ -46,6 +46,8 @@ DEFAULT_RULES = {
                    r"|^an? (brief |comprehensive |critical |narrative )?review of\b"),
     # Original research always has an abstract; letters, comments and news usually don't
     "require_abstract": True,
+    # Regex on the paper's official page address; matching papers are excluded (e.g. a track's URL part)
+    "exclude_url_pattern": None,
 }
 
 _ROMAN = re.compile(r"^[ivxlcdm]+$", re.I)
@@ -115,6 +117,7 @@ def prefilter(meta, venue, years, rules=None, fetchers=()):
       2. year outside the configured range           -> out_of_year_range
       3. an excluded publication type                -> pubtype:<type>
       4. the title announces a review                -> title_says_review
+      4b. the official page address matches exclude_url_pattern (e.g. a datasets track) -> excluded_track
       5. no abstract (if require_abstract)           -> no_abstract
       6. none of the venue's full-text fetchers can even try this paper
          (e.g. PMC needs an open access PMCID)       -> the first fetcher's reason (no_pmcid, not_open_access, no_doi)
@@ -133,6 +136,8 @@ def prefilter(meta, venue, years, rules=None, fetchers=()):
         return False, f"pubtype:{sorted(hit)[0]}", year
     if title_says_review(meta.get("title"), rules):
         return False, "title_says_review", year
+    if rules.get("exclude_url_pattern") and _rx(rules["exclude_url_pattern"]).search(meta.get("landing_url") or ""):
+        return False, "excluded_track", year
     if rules.get("require_abstract", True) and not meta_abstract(meta):
         return False, "no_abstract", year
     if fetchers:

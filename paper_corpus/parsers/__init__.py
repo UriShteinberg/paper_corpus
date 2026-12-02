@@ -23,14 +23,35 @@ def parse_xml_kind(kind, content):
     return fn(content), label, suffix
 
 
-def pdf_to_doc(ctx, pid, pdf_bytes, grobid_ok, tei=None):
+def first_pages(pdf_bytes, max_pages):
+    """Keep only the first `max_pages` pages of a PDF (None or a short PDF: unchanged).
+
+    ML papers put 8-10 pages of main text first, then references, then often 20+ pages of appendix. Cutting
+    before GROBID saves most of its time; the appendix would be dropped anyway.
+    """
+    if not max_pages:
+        return pdf_bytes
+    try:
+        doc = pymupdf_text._open(pdf_bytes)
+        if len(doc) <= max_pages:
+            return pdf_bytes
+        doc.select(list(range(max_pages)))
+        return doc.tobytes()
+    except Exception:
+        return pdf_bytes
+
+
+def pdf_to_doc(ctx, pid, pdf_bytes, grobid_ok, tei=None, max_pages=None):
     """PDF bytes -> (doc, parser_label).
 
-    The PDF is always saved to work/cache/pdf/<pid>.pdf so `reparse` and `grobid-trial` can work offline later.
-    If `tei` is given (already obtained from GROBID, e.g. by a parallel `reparse`), it is used directly.
+    The PDF is saved to work/cache/pdf/<pid>.pdf (unless `keep_pdfs: false`, used for the large ML corpus:
+    GROBID's TEI output is kept instead, which is enough for `reparse`). If `tei` is given (already obtained
+    from GROBID, e.g. by a parallel `reparse`), it is used directly. `max_pages` cuts the PDF first.
     """
     keep = ctx.cfg.get("keep_raw_cache", True)
-    (ctx.work / "cache/pdf" / f"{pid}.pdf").write_bytes(pdf_bytes)
+    pdf_bytes = first_pages(pdf_bytes, max_pages)
+    if ctx.cfg.get("keep_pdfs", True):
+        (ctx.work / "cache/pdf" / f"{pid}.pdf").write_bytes(pdf_bytes)
     doc, parser = None, None
     if tei is None and grobid_ok:
         tei = grobid.process(ctx.cfg["grobid"]["url"], pdf_bytes, timeout=int(ctx.cfg["grobid"].get("timeout", 180)))
@@ -42,4 +63,6 @@ def pdf_to_doc(ctx, pid, pdf_bytes, grobid_ok, tei=None):
         doc, parser = pymupdf_text.parse(pdf_bytes), "pymupdf"
     if not doc or not doc.get("sections"):
         doc, parser = empty_doc(), "pdf_only"
+        if not ctx.cfg.get("keep_pdfs", True):      # pdf_only papers are exported as PDFs: always keep those
+            (ctx.work / "cache/pdf" / f"{pid}.pdf").write_bytes(pdf_bytes)
     return doc, parser

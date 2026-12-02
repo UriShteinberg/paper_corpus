@@ -1,10 +1,17 @@
 """Find a legal free PDF of a paper and download it.
 
 Candidate URLs are tried cheapest first:
-  1. Unpaywall (https://unpaywall.org): give it a DOI, it lists free copies, often in university repositories.
+  0. The paper's official page (`landing_url`, e.g. from DBLP) rewritten into its PDF address with the venue's
+     `pdf_url_rewrites`, e.g. OpenReview  forum?id=X  ->  pdf?id=X  (no extra request needed).
+  1. Unpaywall (https://unpaywall.org): give it a DOI, it lists free copies, often in university repositories
+     or arXiv.
   2. The venue's `pdf_url_patterns` from config.yaml, e.g. "https://ebooks.iospress.nl/pdf/doi/{doi}".
      Placeholders: {doi}, {source_id}.
-  3. The publisher's landing page (https://doi.org/<DOI>) and its <meta name="citation_pdf_url"> tag.
+  3. The paper's official page (landing_url, else https://doi.org/<DOI>) and its
+     <meta name="citation_pdf_url"> tag, which most publishers and proceedings sites provide.
+
+arXiv links are fetched from export.arxiv.org, the address arXiv asks scripts to use (set a 3-second rate
+limit for it in config). Hosts in `pdf.blocked_hosts` and the venue's `pdf_blocked_hosts` are never used.
 
 Two safety valves keep a run fast and polite:
   * Hosts in `pdf.blocked_hosts` (config.yaml) are never used. PMC and Europe PMC forbid automated PDF
@@ -33,20 +40,52 @@ _META_PDF = [
 
 
 def _source(url):
-    """Which 'source' a URL belongs to, for the miss counter: 'landing' or the host name."""
-    return "landing" if url.startswith("https://doi.org/") else urlparse(url).netloc
+    """Which 'source' a URL belongs to, for the miss counter: the host name."""
+    return urlparse(url).netloc
 
 
-def _landing_pdf_urls(http, doi, misses):
-    """PDF links announced on the publisher's landing page."""
-    if misses.get("landing", 0) >= MISS_LIMIT:
+def _arxiv_export(u):
+    """arxiv.org/pdf/... -> export.arxiv.org/pdf/... (arXiv's address for programmatic access)."""
+    return re.sub(r"^https?://(www\.)?arxiv\.org/", "https://export.arxiv.org/", u)
+
+
+def rewrite(url, rules):
+    """Apply [from, to] replacements in order; returns None if nothing changed.
+
+    A rule whose `from` starts with "re:" is a regular expression (Python re.sub syntax, \\1 for groups),
+    e.g. PMLR:  ["re:^(https://proceedings.mlr.press/v\\d+/)([^/]+)\\.html$", "\\1\\2/\\2.pdf"]
+    """
+    out = url
+    for a, b in rules or []:
+        out = re.sub(a[3:], b, out) if a.startswith("re:") else out.replace(a, b)
+    return out if out != url else None
+
+
+def _landing_key(page_url):
+    """Miss-counter key per site: 'landing:<host>', or 'landing:doi/<prefix>' for doi.org links (one publisher)."""
+    m = re.match(r"https?://(dx\.)?doi\.org/(10\.\d+)/", page_url)
+    return f"landing:doi/{m.group(2)}" if m else f"landing:{urlparse(page_url).netloc}"
+
+
+def _landing_pdf_urls(http, page_url, misses, blocked=()):
+    """PDF links announced on a paper's official page (citation_pdf_url meta tag).
+
+    Pages of one site (or one DOI prefix) that give no PDF link MISS_LIMIT times in a row are skipped for the rest
+    of the run; other sites are not affected.
+    """
+    key = _landing_key(page_url)
+    if misses.get(key, 0) >= MISS_LIMIT:
         return
-    landing, final_url, _ = http.fetch_robust(f"https://doi.org/{doi}")
+    landing, final_url, _ = http.fetch_robust(page_url)
+    if final_url and urlparse(final_url).netloc.lower() in blocked:
+        log.debug("%s redirected to blocked %s; not using it", page_url, final_url)
+        return
     if not landing or b"citation_pdf_url" not in landing:
-        misses["landing"] = misses.get("landing", 0) + 1
-        if misses["landing"] == MISS_LIMIT:
-            log.info("publisher landing pages gave no PDF link %d times in a row; skipping them", MISS_LIMIT)
+        misses[key] = misses.get(key, 0) + 1
+        if misses[key] == MISS_LIMIT:
+            log.info("%s gave no PDF link %d times in a row; skipping those pages", key, MISS_LIMIT)
         return
+    misses[key] = 0
     for pat in _META_PDF:
         m = pat.search(landing)
         if m:
@@ -57,20 +96,27 @@ def _landing_pdf_urls(http, doi, misses):
 def candidate_pdf_urls(http, meta, email, settings, misses):
     """Lazily yield candidate PDF URLs for one paper, cheapest first, skipping blocked hosts and repeats.
 
-    settings: {"patterns": [...], "blocked_hosts": [...], "use_unpaywall": bool, "use_landing_page": bool}
+    settings: {"patterns": [...], "rewrites": [[from, to], ...], "blocked_hosts": [...],
+               "use_unpaywall": bool, "use_landing_page": bool}
     """
     seen = set()
     blocked = {h.lower() for h in settings.get("blocked_hosts", DEFAULT_BLOCKED_HOSTS)}
     doi = meta.get("doi")
+    landing = meta.get("landing_url")
 
     def fresh(urls):
         for u in urls:
+            if not u:
+                continue
+            u = _arxiv_export(u)
             if urlparse(u).netloc.lower() in blocked:
                 continue
             if u not in seen:
                 seen.add(u)
                 yield u
 
+    if landing and settings.get("rewrites"):
+        yield from fresh([rewrite(landing, settings["rewrites"])])
     if doi and settings.get("use_unpaywall", True):
         data = http.get_json(f"https://api.unpaywall.org/v2/{doi}", params={"email": email})
         if data:
@@ -83,8 +129,11 @@ def candidate_pdf_urls(http, meta, email, settings, misses):
         except (KeyError, IndexError):
             log.warning("bad pdf_url_patterns entry: %s", p)
     yield from fresh(filled)
-    if doi and settings.get("use_landing_page", True):
-        yield from fresh(_landing_pdf_urls(http, doi, misses))
+    if settings.get("use_landing_page", True) and (landing or doi):
+        # A blocked official page is NOT replaced by its doi.org link: that link leads to the same publisher.
+        page = landing or f"https://doi.org/{doi}"
+        if urlparse(page).netloc.lower() not in blocked:
+            yield from fresh(_landing_pdf_urls(http, page, misses, blocked))
 
 
 def get_pdf(http, meta, email, settings, misses):
@@ -108,12 +157,14 @@ def get_pdf(http, meta, email, settings, misses):
 
 
 def settings_for(ctx, venue):
-    """Merge the global `pdf:` settings with the venue's `pdf_url_patterns`."""
+    """Merge the global `pdf:` settings with the venue's patterns, rewrites and extra blocked hosts."""
     g = ctx.cfg.get("pdf") or {}
     return {"patterns": list(venue.get("pdf_url_patterns") or []),
-            "blocked_hosts": g.get("blocked_hosts", DEFAULT_BLOCKED_HOSTS),
+            "rewrites": list(venue.get("pdf_url_rewrites") or []),
+            "blocked_hosts": list(g.get("blocked_hosts", DEFAULT_BLOCKED_HOSTS))
+            + list(venue.get("pdf_blocked_hosts") or []),
             "use_unpaywall": g.get("use_unpaywall", True),
-            "use_landing_page": g.get("use_landing_page", True)}
+            "use_landing_page": venue.get("pdf_use_landing_page", g.get("use_landing_page", True))}
 
 
 class OpenPDF(Fetcher):
@@ -122,7 +173,7 @@ class OpenPDF(Fetcher):
     name = "open_pdf"
 
     def can_try(self, meta, venue):
-        if meta.get("doi"):
+        if meta.get("doi") or meta.get("landing_url"):
             return True, ""
         if meta.get("source_id") and any("{source_id}" in p for p in venue.get("pdf_url_patterns") or []):
             return True, ""

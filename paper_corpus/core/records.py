@@ -4,6 +4,7 @@
    `sources.<x>.search()`, saved in the `meta_json` column, read again by `fetch`.
 
    Required for tracking:  at least one of doi / pmcid / pmid / source_id
+   Used to find the PDF:   doi and/or landing_url
    Used by the rules:      pub_year, volume, pages, pub_types, title, abstract, pmcid, is_open_access
    Everything else is carried into the exported record. Missing values are None (or [] for lists).
 
@@ -40,6 +41,7 @@ META_FIELDS = {
     "license": None,
     "is_open_access": None,       # bool
     "cited_by_count": None,
+    "landing_url": None,          # the paper's official page (e.g. from dblp); open_pdf starts from it
 }
 
 

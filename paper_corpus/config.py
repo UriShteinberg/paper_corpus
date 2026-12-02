@@ -2,7 +2,11 @@
 
 config.yaml   shared settings and the venue list (ships with the code)
 local.yaml    personal settings next to it, e.g. contact_email (optional, never shipped, never overwritten);
-              any key here overrides config.yaml, merging nested sections key by key
+              for config.yaml any key here overrides, merging nested sections key by key
+
+A second corpus has its own config file, e.g. config_ml.yaml. For it, local.yaml contributes only the personal
+keys (PERSONAL_KEYS: email, GROBID, Bright Data), so paths or venue overrides meant for the first corpus never
+leak into the second; local_ml.yaml (local_<name without "config_">.yaml) can override anything for it.
 
 load_config() returns one dict with every default filled in, or raises ConfigError with a message that says
 exactly which venue and which key is wrong.
@@ -38,6 +42,7 @@ DEFAULTS = {
 }
 YEAR_RULES = ("pub_year", "volume", "volume_map")
 PLACEHOLDER_EMAIL = "your.name"
+PERSONAL_KEYS = ("contact_email", "grobid", "brightdata")
 
 
 class ConfigError(ValueError):
@@ -61,7 +66,14 @@ def load_config(path="config.yaml"):
     cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     local = path.with_name("local.yaml")
     if local.exists():
-        cfg = merge(cfg, yaml.safe_load(local.read_text(encoding="utf-8")) or {})
+        over = yaml.safe_load(local.read_text(encoding="utf-8")) or {}
+        if path.name != "config.yaml":
+            over = {k: v for k, v in over.items() if k in PERSONAL_KEYS}
+        cfg = merge(cfg, over)
+    if path.name != "config.yaml":
+        own = path.with_name("local_" + path.stem.replace("config_", "", 1) + ".yaml")
+        if own.exists():
+            cfg = merge(cfg, yaml.safe_load(own.read_text(encoding="utf-8")) or {})
     return prepare(cfg)
 
 
@@ -74,6 +86,10 @@ def prepare(cfg):
     years = cfg["years"]
     if not (isinstance(years, (list, tuple)) and len(years) == 2 and int(years[0]) <= int(years[1])):
         raise ConfigError(f"years must be [first, last], got {years!r}")
+    try:
+        cfg["year_weights"] = {int(k): float(v) for k, v in (cfg.get("year_weights") or {}).items()}
+    except (TypeError, ValueError):
+        raise ConfigError("year_weights must map years to numbers, e.g. {2026: 3, 2020: 0.5}") from None
     venues = cfg.get("venues") or {}
     if not venues:
         raise ConfigError("config has no venues")
@@ -136,6 +152,9 @@ def _check_venue(key, v):
             v["volumes"] = {int(k): int(y) for k, y in vols.items()}
         except (TypeError, ValueError):
             raise ConfigError(f"{where}: volumes must map numbers to years, e.g. {{316: 2024}}") from None
+    for pair in v.get("pdf_url_rewrites") or []:
+        if not (isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(x, str) for x in pair)):
+            raise ConfigError(f"{where}: pdf_url_rewrites entries must be [from, to] pairs of strings")
     vf = v.get("volume_files")
     if vf is not None:
         if not isinstance(vf, dict) or "doi_pattern" not in vf:

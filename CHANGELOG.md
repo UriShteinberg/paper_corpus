@@ -3,6 +3,35 @@
 Each version fixed a real problem met while building the November 2026 corpus. The reasons are kept here because
 they explain most design decisions in the code.
 
+## v2.0.0 (December 2026)
+The ML venues phase: a second corpus of about 30,000 papers from general ML/AI venues, in `config_ml.yaml`.
+- **New listing source: dblp** (`sources/dblp.py`). Reads whole proceedings tables of contents through the dblp
+  search API, page by page, and fails loudly if a table of contents comes back incomplete. Skips front matter and
+  editorships; removes dblp's author disambiguation numbers.
+- **`config_ml.yaml`:** NeurIPS, ICML, ICLR, AAAI, KDD, ICDM, IJCAI, UAI, CHIL and ML4H, 2020–2026.
+- **PDF addresses from the paper page:** `pdf_url_rewrites` (plain or `re:` regular expression) turn the official
+  page from dblp into the PDF address, so most ML papers need one request. New record field `landing_url`.
+- **Publisher blocks per venue:** `pdf_blocked_hosts`, `pdf_use_landing_page: false`. A blocked official page is
+  no longer replaced by its doi.org link (which leads to the same publisher), and a page that redirects to a
+  blocked site is not used.
+- **arXiv links go to export.arxiv.org**, arXiv's address for automated access (3 seconds between requests).
+- **Landing page misses are counted per site** (or per DOI prefix), so one publisher's failures no longer stop
+  page lookups for every other venue.
+- **Recent first:** `year_weights` (smooth weighted round-robin) puts about 75% 2024–2026 papers at the head of
+  each venue's queue.
+- **Main text only:** `max_pdf_pages` cuts the PDF before GROBID; `main_text_only` drops sections from the first
+  appendix, supplementary or checklist section on (GROBID section numbers are now kept, so "A", "B.2" are
+  recognised). New record field `appendix_sections_dropped`.
+- **New rule `exclude_url_pattern`** (reason `excluded_track`), e.g. the NeurIPS Datasets & Benchmarks track.
+- **PDF papers keep the official title** from the listing; GROBID's is kept as `title_extracted`.
+- **Parallel `fetch`** (`fetch_workers`): several papers in flight, same venue balance, rate limits per website
+  are now thread-safe; Ctrl+C keeps finished papers and returns the rest to the queue.
+- **`require_grobid`:** `fetch` refuses to start without GROBID. **`keep_pdfs: false`** keeps only the TEI;
+  `reparse` can re-read GROBID papers from TEI alone.
+- **Per-config local files:** for any config other than `config.yaml`, `local.yaml` contributes only
+  `contact_email`, `grobid` and `brightdata`; `local_<name>.yaml` (e.g. `local_ml.yaml`) overrides the rest.
+- 14 new offline tests (81 in total).
+
 ## v1.3.0 (December 2026)
 Fixes from the GROBID trial on MEDINFO/MIE papers.
 - **GROBID reader: text swallowed by a copyright box is rescued.** GROBID sometimes treated the IOS Press

@@ -1,5 +1,7 @@
 # Copy to local.yaml (same folder as config.yaml). Anything here overrides config.yaml.
 # local.yaml is personal: don't share it, and updates never overwrite it.
+# For config_ml.yaml (and any config other than config.yaml) only contact_email, grobid and brightdata are taken
+# from here; put other overrides for it in local_ml.yaml.
 
 contact_email: "you@post.bgu.ac.il"
 

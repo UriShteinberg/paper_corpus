@@ -14,10 +14,11 @@ import hashlib
 import json
 import logging
 import math
+import re
 import shutil
 import time
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from datetime import datetime, timezone
 
 from tqdm import tqdm
@@ -46,11 +47,15 @@ def assign_ranks(ctx):
     still spread across years, and raising the target later only extends the same order.
     """
     seed = ctx.cfg.get("seed", 13)
+    weights = {int(k): float(v) for k, v in (ctx.cfg.get("year_weights") or {}).items()}
     ranks = {}
     for v in ctx.venues:
         by_year = defaultdict(list)
         for pid, year in ctx.state.eligible_ids(v):
             by_year[year].append(pid)
+        if weights:
+            ranks.update(_weighted_order(by_year, weights, seed))
+            continue
         queues = [sorted(ids, key=lambda p: _rank_key(seed, p)) for _, ids in sorted(by_year.items())]
         r = 0
         while any(queues):
@@ -60,6 +65,29 @@ def assign_ranks(ctx):
                     r += 1
     ctx.state.set_ranks(ranks)
     ctx.state.commit()
+
+
+def _weighted_order(by_year, weights, seed):
+    """Interleave years in proportion to `year_weights` (smooth weighted round-robin).
+
+    With weights {2026: 3, 2025: 3, 2024: 3, 2023: 1, 2022: 1, 2021: 0.5, 2020: 0.5}, the start of the queue holds
+    about 75% papers from 2024-2026, so a corpus stopped at its target is mostly recent. Years missing from the
+    map get weight 1; a year with weight 0 comes only after all others are used up.
+    """
+    queues = {y: sorted(ids, key=lambda p: _rank_key(seed, p)) for y, ids in by_year.items()}
+    w = {y: weights.get(y, 1.0) if y is not None else 1.0 for y in queues}
+    credit = {y: 0.0 for y in queues}
+    ranks, r = {}, 0
+    while any(queues.values()):
+        active = [y for y in queues if queues[y] and w[y] > 0] or [y for y in queues if queues[y]]
+        total = sum(w[y] if w[y] > 0 else 1.0 for y in active)
+        for y in active:
+            credit[y] += w[y] if w[y] > 0 else 1.0
+        best = max(active, key=lambda y: (credit[y], y or 0))
+        ranks[queues[best].pop(0)] = r
+        r += 1
+        credit[best] -= total
+    return ranks
 
 
 def enumerate_candidates(ctx):
@@ -134,15 +162,39 @@ def process_paper(ctx, row, grobid_ok):
 def process_pdf_bytes(ctx, row, pdf_bytes, grobid_ok, via, url=None, tei=None):
     """Parse a PDF (from a download, a volume split or the cache) and finish the paper."""
     meta = json.loads(row["meta_json"])
-    doc, parser = parsers.pdf_to_doc(ctx, row["paper_id"], pdf_bytes, grobid_ok, tei=tei)
+    venue = ctx.venues[row["venue"]]
+    doc, parser = parsers.pdf_to_doc(ctx, row["paper_id"], pdf_bytes, grobid_ok, tei=tei,
+                                     max_pages=venue.get("max_pdf_pages"))
     doc["source_url"] = url
-    return finalize(ctx, row, meta, ctx.venues[row["venue"]], doc, parser, via)
+    return finalize(ctx, row, meta, venue, doc, parser, via)
+
+
+APPENDIX_HEADING = re.compile(
+    r"^(appendix|appendices|supplementary|supplemental|technical appendix|additional (results|experiments)|"
+    r"(neurips |iclr |icml )?(paper )?checklist|reproducibility checklist|broader impacts? statement)\b", re.I)
+
+
+def cut_appendix(sections):
+    """Drop everything from the first appendix section on: a heading such as 'Appendix', 'Supplementary
+    material' or 'NeurIPS Paper Checklist', or a GROBID section number starting with a letter ('A', 'B.2').
+    Never cuts the first two sections. Returns (kept_sections, n_dropped)."""
+    for i, sec in enumerate(sections):
+        if i < 2:
+            continue
+        if APPENDIX_HEADING.match(sec.get("heading") or "") or re.match(r"^[A-H](\.\d+)*$", sec.get("number") or ""):
+            return sections[:i], len(sections) - i
+    return sections, 0
 
 
 def finalize(ctx, row, meta, venue, doc, parser, via):
     """Build the standard record, apply the text rules, save work/parsed/<pid>.json. Returns the 5-tuple."""
     pid = row["paper_id"]
+    dropped = 0
+    if venue.get("main_text_only") and doc.get("sections"):
+        doc["sections"], dropped = cut_appendix(doc["sections"])
     doc = assemble(pid, row["venue"], row["year"], meta, venue, doc, parser, via)
+    if dropped:
+        doc["appendix_sections_dropped"] = dropped
     if parser == "pdf_only":
         doc["pdf_path"] = f"pdf_fallback/{pid}.pdf"
         ok, reason = True, ""
@@ -175,7 +227,9 @@ def assemble(pid, venue_key, year, meta, venue, doc, parser, via):
         "venue_name": venue["name"],
         "year": year,
         "doi": meta.get("doi"), "pmid": meta.get("pmid"), "pmcid": meta.get("pmcid"),
-        "title": doc.get("title") or meta.get("title"),
+        "title": (meta.get("title") or doc.get("title")) if parser in ("grobid", "pymupdf", "pdf_only")
+        else (doc.get("title") or meta.get("title")),
+        "title_extracted": doc.get("title") or "",
         "authors": meta.get("authors"),
         "journal": meta.get("journal"), "volume": meta.get("volume"), "issue": meta.get("issue"),
         "pages": meta.get("pages"), "first_publication_date": meta.get("first_publication_date"),
@@ -215,7 +269,13 @@ def fetch(ctx, target=None):
     """
     target = int(target or ctx.cfg["target_total"])
     grobid_ok = grobid_status(ctx)
+    if ctx.cfg.get("require_grobid") and not grobid_ok:
+        raise SystemExit("GROBID is not running, and this config says require_grobid: true. Start it first "
+                         "(docs/grobid_setup.md, step 'Start GROBID'), wait for 'Started', then rerun.")
     log.info("Bright Data fallback %s", "enabled" if ctx.http.unlocker_enabled else "disabled (no env vars)")
+    workers = int(ctx.cfg.get("fetch_workers", 1))
+    if workers > 1:
+        return _fetch_parallel(ctx, target, grobid_ok, workers)
     venues = list(ctx.venues)
     acc = {v: ctx.state.count(v, "accepted") for v in venues}
     fails = Counter()
@@ -263,6 +323,85 @@ def fetch(ctx, target=None):
     log.info("Bright Data unlocker requests this run: %d", ctx.http.unlocker_calls)
 
 
+def _fetch_parallel(ctx, target, grobid_ok, workers):
+    """`fetch` with several papers in flight at once (config: fetch_workers > 1).
+
+    Worker threads download and parse; the main thread chooses the next papers (same water-filling balance as
+    the sequential fetch, counting papers in flight) and writes every outcome to the database. Requests to the
+    same website still go out one at a time at its rate limit (core/http.py); different websites and GROBID
+    work in parallel. Ctrl+C stops cleanly: finished papers are saved, papers in flight stay pending.
+    """
+    venues = list(ctx.venues)
+    acc = {v: ctx.state.count(v, "accepted") for v in venues}
+    fails = Counter()
+    dropped, exhausted = set(), set()
+    max_fail = int(ctx.cfg.get("max_failures_before_drop", 25))
+    inflight = {}                 # future -> row
+    per_venue = Counter()         # papers in flight per venue
+    bar = tqdm(total=target, initial=min(sum(acc.values()), target), desc="papers", unit="paper")
+
+    def work(row):
+        try:
+            return process_paper(ctx, row, grobid_ok)
+        except Exception as e:  # keep the run alive; record and move on
+            log.exception("Error processing %s", row["paper_id"])
+            return "failed", f"exception:{type(e).__name__}", None, None, None
+
+    def record(fut):
+        row = inflight.pop(fut)
+        v = row["venue"]
+        per_venue[v] -= 1
+        status, reason, parser, via, _ = fut.result()
+        ctx.state.set_status(row["paper_id"], status, reason, parser, via)
+        log.debug("%s %s %s %s (via=%s)", v, row["paper_id"], status, reason, via)
+        if status == "accepted":
+            acc[v] += 1
+            bar.update(1)
+        elif status == "failed":
+            fails[v] += 1
+            if fails[v] >= max_fail and acc[v] == 0 and v not in dropped:
+                dropped.add(v)
+                log.warning("Dropping %s for this run: %d failures, 0 successes (see log for reasons)", v, fails[v])
+
+    ex = ThreadPoolExecutor(max_workers=workers)
+    try:
+        while True:
+            while len(inflight) < 2 * workers and sum(acc.values()) + len(inflight) < target:
+                open_v = [v for v in venues if v not in dropped and v not in exhausted]
+                if not open_v:
+                    break
+                closed_total = sum(acc[v] for v in venues if v not in open_v)
+                level = math.ceil((target - closed_total) / len(open_v))
+                below = [v for v in open_v if acc[v] + per_venue[v] < level]
+                if not below:
+                    break
+                v = min(below, key=lambda x: acc[x] + per_venue[x])
+                busy = [r["paper_id"] for r in inflight.values() if r["venue"] == v]
+                row = ctx.state.next_pending(v, exclude=busy)
+                if row is None:
+                    exhausted.add(v)
+                    log.info("%s: no more eligible candidates (%d accepted)", v, acc[v])
+                    continue
+                inflight[ex.submit(work, row)] = row
+                per_venue[v] += 1
+            if not inflight:
+                if sum(acc.values()) < target:
+                    log.warning("All venues exhausted at %d/%d papers", sum(acc.values()), target)
+                break
+            done, _ = wait(list(inflight), return_when=FIRST_COMPLETED)
+            for fut in done:
+                record(fut)
+    except KeyboardInterrupt:
+        log.warning("Stopped. Finished papers are saved; papers in flight stay pending. Rerun `fetch` to continue.")
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise
+    finally:
+        ex.shutdown(wait=True)
+        bar.close()
+    log.info("Accepted per venue: %s", dict(acc))
+    log.info("Bright Data unlocker requests this run: %d", ctx.http.unlocker_calls)
+
+
 # ================================================================= reparse
 
 def reparse(ctx, workers=None, only_ids=None):
@@ -290,7 +429,8 @@ def reparse(ctx, workers=None, only_ids=None):
     todo = []
     for r in rows:
         path = ctx.work / "cache/pdf" / f"{r['paper_id']}.pdf"
-        if path.exists():
+        tei_path = ctx.work / "cache/tei" / f"{r['paper_id']}.tei.xml"
+        if path.exists() or (r["parser"] == "grobid" and tei_path.exists()):
             todo.append((r, path))
         else:
             changed["no_cached_pdf"] += 1
@@ -313,7 +453,8 @@ def reparse(ctx, workers=None, only_ids=None):
                 continue
             old = ctx.work / "parsed" / f"{r['paper_id']}.json"
             url_before = json.loads(old.read_text(encoding="utf-8")).get("source_url") if old.exists() else None
-            status, reason, parser, _, _ = process_pdf_bytes(ctx, r, path.read_bytes(), True, r["via"],
+            pdf_bytes = path.read_bytes() if path.exists() else b""
+            status, reason, parser, _, _ = process_pdf_bytes(ctx, r, pdf_bytes, True, r["via"],
                                                             url_before, tei=tei)
             ctx.state.set_status(r["paper_id"], status, reason, parser, r["via"])
             changed[f"{r['status']}->{status} ({parser})"] += 1
